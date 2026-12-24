@@ -1,0 +1,19 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Saint-row Android port
+Subject: [PATCH] thirdparty: do not enable desktop Linux SDL backends on Android
+
+Android is UNIX to CMake, but its SDL backends are provided by SDL's Android
+platform layer. Do not request X11, Wayland, ALSA, PulseAudio or PipeWire
+packages from the Android NDK toolchain.
+
+---
+ thirdparty/CMakeLists.txt | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
+index 0000000..0000000 100644
+--- a/thirdparty/CMakeLists.txt
++++ b/thirdparty/CMakeLists.txt
+@@ -264,1 +264,1 @@
+-if (UNIX AND NOT APPLE)
++if (UNIX AND NOT APPLE AND NOT ANDROID)

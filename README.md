@@ -1,0 +1,86 @@
+# PGR4-Android
+
+Native Android (arm64-v8a) port of **Project Gotham Racing 4** (Xbox 360,
+2007) built on [ReXGlue](https://github.com/rexglue/rexglue-sdk) static
+recompilation with a Vulkan renderer, SDL3 host and touch input.
+
+As of this first release there is **no native Android port of PGR4 anywhere**
+(verified against the DroidPorts, androidports.games, AllRecomps and
+PCGamingWiki catalogs, December 2026) — this repo fills that gap.
+
+> Bring your own disc. This repository contains no game data, no game
+> executables and no recompiled C++. The C++ generated from your own copy of
+> the game **must not be published**, same rule as upstream.
+
+## Lineage and credits
+
+- [beatrixzy/PGR4-Recomp](https://github.com/beatrixzy/PGR4-Recomp) (MIT) —
+  the original static recompilation; its app-layer design (`src/main.cpp`,
+  hooks, Geometry Wars second title) is the upstream of this port.
+- [shaunsingh/pgr4-native](https://github.com/shaunsingh/pgr4-native) — native
+  D3D12 renderer research on top of the same recomp.
+- [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) — the Xbox 360 → C++
+  static recompilation framework that makes all of this possible.
+- [Xenia Canary](https://github.com/xenia-canary/xenia-canary) (BSD-3) —
+  source of many GPU fixes reused by the ReXGlue Xenos providers.
+- [Saint-row (whiteh-hash)](https://github.com/whiteh-hash/Saint-row) — this
+  project's proven ReXGlue Android ARM64 toolchain, patches and host pattern
+  come from our earlier Saints Row: The Third port work.
+
+## Status
+
+| Gate | Scope | State |
+|---|---|---|
+| Gate A (toolchain) | ReXGlue runtime compiles + links for arm64-v8a (API 28) | proven in CI |
+| Gate A (shell) | SDL3 boot, Vulkan Android surface, full runtime load check, game-code probe, packaged as an installable APK | this repo, CI-built |
+| Gate B (game boot) | `libpgr4_recompiled.so` from your own ISO + Title Update #2; game boots to menus | pending codegen |
+| Gate C (playable) | Data pipeline on-device, touch controls, per-device fixes | roadmap |
+
+CI on every push: build the full ReXGlue Android runtime (17+ shared libs),
+compile the host shell against it, package `pgr4-android-gatea-apk` and
+verify its contents.
+
+## Repo layout
+
+```
+patches/rexglue/       six Android ARM64 adaptations for ReXGlue SDK v0.13.1
+scripts/               apply/verify scripts for the pinned SDK
+host/android/          Gradle host app (SDL3 activity + pgr4_shell native)
+docs/ANDROID_PORT.md   architecture and gate plan
+docs/CODEGEN.md        how to generate the game code from your own disc
+```
+
+## Building locally
+
+Requires: Android NDK r29, CMake >= 3.25, Ninja, JDK 21, Android SDK 35.
+
+```sh
+# 1. runtime
+git clone --branch v0.13.1 --recurse-submodules https://github.com/rexglue/rexglue-sdk.git .work/rexglue-sdk
+python3 scripts/apply_rexglue_android.py .work/rexglue-sdk
+cmake -S .work/rexglue-sdk -B .work/build-android -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/29.0.14206865/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=28 -DANDROID_STL=c++_shared \
+  -DCMAKE_BUILD_TYPE=Release -DREXGLUE_BUILD_TESTS=OFF -DREXGLUE_ENABLE_TRACY=OFF \
+  -DREXGLUE_ENABLE_PERF_COUNTERS=OFF -DREXGLUE_ENABLE_SANITIZERS=OFF -DREXGLUE_ENABLE_TSAN=OFF
+cmake --build .work/build-android --parallel
+
+# 2. shell APK
+NDK="$ANDROID_HOME/ndk/29.0.14206865" \
+  host/android/build_libshell.sh .work/rexglue-sdk/out/android-arm64 .work/rexglue-sdk
+cd host/android && ./gradlew assembleDebug --no-daemon
+```
+
+Install the APK, launch **PGR4 Recomp**, and check the Gate A verdict:
+
+```sh
+adb logcat -s PGR4SMOKE SDL
+# expected: PGR4SMOKE: PASS clean shutdown after full Gate A
+```
+
+## License
+
+MIT (see LICENSE). Upstream PGR4-Recomp is MIT © 2026 Bea; the Android host,
+patches and CI here are MIT © 2026 whiteh-hash. Game trademarks belong to
+their respective owners; this project is not affiliated with Microsoft or
+Turn 10/Bizarre Creations.

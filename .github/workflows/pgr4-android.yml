@@ -1,0 +1,151 @@
+name: PGR4 Android ARM64 - Gate A
+
+# Rebuilds the ReXGlue Android runtime and the PGR4 host shell APK.
+# The runtime recipe is the one proven in whiteh-hash/Saint-row
+# (android-runtime.yml), re-targeted for the PGR4 port.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "patches/rexglue/**"
+      - "scripts/**"
+      - "host/**"
+      - ".github/workflows/pgr4-android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pgr4-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-rexglue-android:
+    name: ReXGlue Android arm64-v8a runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Install Android SDK and NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install build tools
+        run: |
+          sdkmanager "ndk;29.0.14206865" "cmake;3.31.6"
+          echo "$ANDROID_HOME/cmake/3.31.6/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Fetch pinned ReXGlue SDK
+        run: |
+          mkdir -p .work
+          git clone --depth 1 --shallow-submodules --branch v0.13.1 --recurse-submodules \
+            https://github.com/rexglue/rexglue-sdk.git .work/rexglue-sdk
+          git -C .work/rexglue-sdk submodule status --recursive
+          python3 scripts/apply_rexglue_android.py .work/rexglue-sdk
+
+      - name: Configure Android runtime
+        run: |
+          cmake -S .work/rexglue-sdk -B .work/build-android \
+            -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/29.0.14206865/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=28 \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DREXGLUE_BUILD_TESTS=OFF \
+            -DREXGLUE_ENABLE_TRACY=OFF \
+            -DREXGLUE_ENABLE_PERF_COUNTERS=OFF \
+            -DREXGLUE_ENABLE_SANITIZERS=OFF \
+            -DREXGLUE_ENABLE_TSAN=OFF
+
+      - name: Build Android runtime libraries
+        run: cmake --build .work/build-android --parallel 2
+
+      - name: Verify ARM64 runtime outputs
+        run: |
+          test -d .work/rexglue-sdk/out/android-arm64
+          find .work/rexglue-sdk/out/android-arm64 -type f \( -name "*.so" -o -name "*.a" \) -print
+          test "$(find .work/rexglue-sdk/out/android-arm64 -type f -name "*.so" | wc -l)" -gt 0
+          test "$(find .work/rexglue-sdk/out/android-arm64 -type f -name 'librex*.so' | wc -l)" -ge 8
+
+      - name: Upload Android runtime build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rexglue-android-arm64-runtime
+          path: |
+            .work/rexglue-sdk/out/android-arm64/
+            .work/build-android/CMakeCache.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+  host-gate-a-apk:
+    name: PGR4 host shell APK (Gate A)
+    needs: build-rexglue-android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Accept licenses and install Android SDK packages
+        run: |
+          SDKM="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -1)"
+          yes | "$SDKM" --licenses > /dev/null
+          "$SDKM" --install "platform-tools" "platforms;android-35" \
+            "build-tools;35.0.0" "ndk;29.0.14206865"
+
+      - name: Fetch pinned ReXGlue SDK (SDL3 headers)
+        run: |
+          mkdir -p .work
+          git clone --depth 1 --shallow-submodules --branch v0.13.1 \
+            --recurse-submodules https://github.com/rexglue/rexglue-sdk.git \
+            .work/rexglue-sdk
+
+      - name: Download runtime build
+        uses: actions/download-artifact@v4
+        with:
+          name: rexglue-android-arm64-runtime
+          path: artifact
+
+      - name: Stage runtime libraries and build shell APK
+        run: |
+          OUT="$(find artifact -type d -name android-arm64 | head -1)"
+          test -f "$OUT/libSDL3.so"
+          NDK="$ANDROID_HOME/ndk/29.0.14206865" \
+            host/android/build_libshell.sh "$OUT" .work/rexglue-sdk
+          cd host/android
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Verify Gate A APK
+        run: |
+          APK=host/android/app/build/outputs/apk/debug/app-debug.apk
+          test -f "$APK"
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/libSDL3.so"
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/libpgr4_shell.so"
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/libc++_shared.so"
+          REXLIBS=$(unzip -l "$APK" | grep -c "lib/arm64-v8a/librex.*\.so")
+          echo "ReXGlue runtime libraries in APK: $REXLIBS"
+          test "$REXLIBS" -ge 8
+
+      - name: Upload Gate A APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: pgr4-android-gatea-apk
+          path: host/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7

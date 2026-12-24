@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Saint-row Android port
+Subject: [PATCH] base: resolve the Android native library path
+
+/proc/self/exe points to app_process64 on Android, not to the native game
+library. Resolve the current shared library with dladdr so ReXGlue can find
+its packaged runtime modules.
+
+---
+ src/base/platform/file_posix.cpp | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/src/base/platform/file_posix.cpp b/src/base/platform/file_posix.cpp
+index 0000000..0000000 100644
+--- a/src/base/platform/file_posix.cpp
++++ b/src/base/platform/file_posix.cpp
+@@ -42,3 +42,10 @@ std::filesystem::path GetExecutablePath() {
+-#else
++#elif defined(__ANDROID__)
++  Dl_info info{};
++  if (dladdr(reinterpret_cast<const void*>(&GetExecutablePath), &info) != 0 &&
++      info.dli_fname != nullptr) {
++    return std::filesystem::path(info.dli_fname);
++  }
++  return {};
++#else
+   std::error_code ec;
+   std::filesystem::path path = std::filesystem::read_symlink("/proc/self/exe", ec);

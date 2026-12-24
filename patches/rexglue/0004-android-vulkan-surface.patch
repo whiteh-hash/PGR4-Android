@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Saint-row Android port
+Subject: [PATCH] ui: create Android Vulkan surfaces from SDL native windows
+
+ReXGlue 0.13.1 already loads VK_KHR_android_surface and declares
+vkCreateAndroidSurfaceKHR, but its native-window bridge and presenter do not
+yet expose or create an Android surface. Carry SDL's ANativeWindow through
+NativeWindow and create the matching Vulkan surface.
+
+---
+ include/rex/platform/native_window.h        |  1 +
+ src/gpu/xenos/host/surface.h                |  3 +++
+ src/gpu/xenos/host/surface.cpp              |  2 ++
+ src/gpu/xenos/host/vulkan/vulkan_presenter.cpp | 15 +++++++++++++++
+ src/ui/sdl3/sdl3_ui_driver.cpp              |  5 +++++
+ 5 files changed, 26 insertions(+)
+
+diff --git a/include/rex/platform/native_window.h b/include/rex/platform/native_window.h
+index 0000000..0000000 100644
+--- a/include/rex/platform/native_window.h
++++ b/include/rex/platform/native_window.h
+@@ -21,4 +21,5 @@ struct NativeWindow {
+     kCocoa,   /**< window is an NSWindow pointer and layer a CAMetalLayer pointer. */
+     kWayland, /**< window is a wl_surface pointer and display a wl_display pointer. */
+     kX11,     /**< window is an X11 Window id stored as an integer and display a Display pointer. */
++    kAndroid, /**< window is an ANativeWindow pointer. */
+   };
+diff --git a/src/gpu/xenos/host/surface.h b/src/gpu/xenos/host/surface.h
+index 0000000..0000000 100644
+--- a/src/gpu/xenos/host/surface.h
++++ b/src/gpu/xenos/host/surface.h
+@@ -42,4 +42,5 @@ class Surface : public rex::NonCopyable {
+     kXCBWindow,
+     kWin32HWND,
+     kCAMetalLayer, /**< Presented via MoltenVK with VK_EXT_metal_surface. */
++    kAndroidNativeWindow,
+   };
+@@ -50,4 +51,5 @@ class Surface : public rex::NonCopyable {
+     kTypeFlagXCBWindow = static_cast<TypeFlags>(1) << kTypeIndexXCBWindow,
+     kTypeFlagWin32HWND = static_cast<TypeFlags>(1) << kTypeIndexWin32HWND,
+     kTypeFlagCAMetalLayer = static_cast<TypeFlags>(1) << kTypeIndexCAMetalLayer,
++    kTypeFlagAndroidNativeWindow = static_cast<TypeFlags>(1) << kTypeIndexAndroidNativeWindow,
+   };
+diff --git a/src/gpu/xenos/host/surface.cpp b/src/gpu/xenos/host/surface.cpp
+index 0000000..0000000 100644
+--- a/src/gpu/xenos/host/surface.cpp
++++ b/src/gpu/xenos/host/surface.cpp
+@@ -16,5 +16,7 @@ Surface::TypeIndex NativeSurface::GetType() const {
+     case NativeWindow::Type::kCocoa:
+       return kTypeIndexCAMetalLayer;
++    case NativeWindow::Type::kAndroid:
++      return kTypeIndexAndroidNativeWindow;
+     default:
+       return kTypeIndexWin32HWND;
+   }
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+index 0000000..0000000 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+@@ -154,5 +154,10 @@ gpu::Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
+   }
+ #endif
++#if REX_PLATFORM_ANDROID
++  if (instance_extensions.ext_KHR_android_surface) {
++    type_flags |= gpu::Surface::kTypeFlagAndroidNativeWindow;
++  }
++#endif
+ #if REX_PLATFORM_WIN32
+   if (instance_extensions.ext_KHR_win32_surface) {
+     type_flags |= gpu::Surface::kTypeFlagWin32HWND;
+@@ -312,3 +317,13 @@
+ #endif
++#if REX_PLATFORM_ANDROID
++      case gpu::Surface::kTypeIndexAndroidNativeWindow: {
++        auto& android_surface = static_cast<const gpu::NativeSurface&>(new_surface);
++        VkAndroidSurfaceCreateInfoKHR surface_create_info{};
++        surface_create_info.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
++        surface_create_info.window = static_cast<ANativeWindow*>(android_surface.GetHWND());
++        vulkan_surface_create_result = ifn.vkCreateAndroidSurfaceKHR(
++            instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
++      } break;
++#endif
+ #if REX_PLATFORM_WIN32
+       case gpu::Surface::kTypeIndexWin32HWND: {
+diff --git a/src/ui/sdl3/sdl3_ui_driver.cpp b/src/ui/sdl3/sdl3_ui_driver.cpp
+index 0000000..0000000 100644
+--- a/src/ui/sdl3/sdl3_ui_driver.cpp
++++ b/src/ui/sdl3/sdl3_ui_driver.cpp
+@@ -704,3 +704,9 @@ Result<NativeWindow> SDL3UIDriver::GetNativeWindow() const {
+   result.sdl = s.window;
+   const SDL_PropertiesID props = SDL_GetWindowProperties(s.window);
++  if (void* native_window =
++          SDL_GetPointerProperty(props, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr)) {
++    result.type = NativeWindow::Type::kAndroid;
++    result.window = native_window;
++    return result;
++  }
+   if (void* hwnd = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr)) {

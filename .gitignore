@@ -1,0 +1,24 @@
+# Build outputs
+.work/
+build/
+out/
+*.log
+
+# Staged native libraries are produced by build_libshell.sh, never committed
+host/android/app/src/main/jniLibs/
+host/android/app/build/
+host/android/.gradle/
+host/android/build/
+host/android/local.properties
+
+# Generated recompiled game code must never be committed
+generated/
+game/generated/
+gw/generated/
+*.recomp.cpp
+*.recomp.h
+
+# IDE
+.idea/
+.vscode/
+*.iml

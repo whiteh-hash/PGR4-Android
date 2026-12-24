@@ -1,0 +1,8 @@
+# Gradle outputs and the staged prebuilt native libraries (produced by
+# build_libsmoke.sh from the ReXGlue Android runtime) are never committed.
+build/
+.gradle/
+local.properties
+app/src/main/jniLibs/
+app/debug/
+.cxx/

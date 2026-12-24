@@ -1,0 +1,38 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace = "dev.whiteh.pgr4"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "dev.whiteh.pgr4"
+        minSdk 28           // ReXGlue Android runtime targets API 28 (Bionic iconv)
+        targetSdk 35
+        versionCode 1
+        versionName "0.1-gatea"
+    }
+
+    // Native libraries are prebuilt by build_libshell.sh into
+    // app/src/main/jniLibs/arm64-v8a (libSDL3.so, the ReXGlue runtime set,
+    // libc++_shared.so, libpgr4_shell.so); this module only packages them,
+    // so Gradle needs no NDK.
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+    packagingOptions {
+        jniLibs {
+            keepDebugSymbols += "arm64-v8a/*.so"   // gate logs should keep symbols
+        }
+    }
+    lint {
+        abortOnError = false
+    }
+}
+
+dependencies {
+}

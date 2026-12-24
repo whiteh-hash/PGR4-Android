@@ -1,0 +1,375 @@
+/*
+ * Project Gotham Racing 4 (ReXGlue static recompilation) — Android host shell.
+ *
+ * Gate A (docs/ANDROID_PORT.md): boot SDL3, enumerate input/audio providers,
+ * create a Vulkan Android surface, load every ReXGlue Android runtime library
+ * the recompiled game will need, and probe whether recompiled game code
+ * (libpgr4_recompiled.so) has been provisioned yet.
+ *
+ * All results go to logcat:  adb logcat -s PGR4SMOKE SDL
+ *
+ * No proprietary game content is used, read, or referenced here. The shell
+ * never ships game data; users provide their own disc dump locally.
+ */
+
+#include <SDL3/SDL_main.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+
+#include <android/log.h>
+
+/* VK_USE_PLATFORM_ANDROID_KHR is defined on the toolchain command line for
+ * Android targets, which pulls vkCreateAndroidSurfaceKHR into vulkan.h. */
+#include <vulkan/vulkan.h>
+
+#include <dirent.h>
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#define SHELL_TAG "PGR4SMOKE"
+
+static void Verdict(const char* line)
+{
+    __android_log_print(ANDROID_LOG_INFO, SHELL_TAG, "%s", line);
+    SDL_Log("%s", line);
+}
+
+static bool g_providers_listed = false;
+static bool g_surface_created = false;
+static bool g_required_runtime_loaded = false;
+
+/* ---- Phase 1 helpers: provider inventory (proven SRTT host code) ---- */
+
+static void LogProviders()
+{
+    const char* video_driver = SDL_GetCurrentVideoDriver();
+    SDL_Log("video driver: %s", video_driver ? video_driver : "(none)");
+
+    const int audio_driver_count = SDL_GetNumAudioDrivers();
+    for (int i = 0; i < audio_driver_count; ++i) {
+        SDL_Log("audio driver[%d]: %s", i, SDL_GetAudioDriver(i));
+    }
+    const char* audio_driver = SDL_GetCurrentAudioDriver();
+    SDL_Log("audio driver in use: %s", audio_driver ? audio_driver : "(none)");
+
+    int playback_count = 0;
+    SDL_AudioDeviceID* playback = SDL_GetAudioPlaybackDevices(&playback_count);
+    if (playback) {
+        for (int i = 0; i < playback_count; ++i) {
+            SDL_Log("audio playback[%d]: %s", i, SDL_GetAudioDeviceName(playback[i]));
+        }
+        SDL_free(playback);
+    } else {
+        SDL_Log("audio playback enumeration failed: %s", SDL_GetError());
+    }
+
+    int gamepad_count = 0;
+    SDL_JoystickID* gamepads = SDL_GetGamepads(&gamepad_count);
+    if (gamepads) {
+        for (int i = 0; i < gamepad_count; ++i) {
+            const char* name = SDL_GetGamepadNameForID(gamepads[i]);
+            SDL_Log("gamepad[%d]: %s", i, name ? name : "(unnamed)");
+        }
+        SDL_free(gamepads);
+        if (gamepad_count == 0) {
+            SDL_Log("gamepads: none attached (touch overlay covers input for now)");
+        }
+    } else {
+        SDL_Log("gamepad enumeration failed: %s", SDL_GetError());
+    }
+    g_providers_listed = true;
+}
+
+/* ---- Phase 2 helpers: Vulkan device inventory ---- */
+
+static void LogVulkanDevices(VkInstance instance, PFN_vkEnumeratePhysicalDevices enum_devices,
+                             PFN_vkGetPhysicalDeviceProperties get_props)
+{
+    if (!instance || !enum_devices || !get_props) {
+        return;
+    }
+    uint32_t count = 0;
+    if (enum_devices(instance, &count, nullptr) != VK_SUCCESS || count == 0) {
+        Verdict("PGR4SMOKE: no Vulkan physical devices found");
+        return;
+    }
+    VkPhysicalDevice* devices = static_cast<VkPhysicalDevice*>(
+        SDL_malloc(sizeof(VkPhysicalDevice) * count));
+    if (!devices) {
+        return;
+    }
+    if (enum_devices(instance, &count, devices) == VK_SUCCESS) {
+        for (uint32_t i = 0; i < count; ++i) {
+            VkPhysicalDeviceProperties props{};
+            get_props(devices[i], &props);
+            SDL_Log("vulkan device[%u]: %s (api %u.%u.%u, driver %u.%u.%u)",
+                    i, props.deviceName,
+                    VK_API_VERSION_MAJOR(props.apiVersion),
+                    VK_API_VERSION_MINOR(props.apiVersion),
+                    VK_API_VERSION_PATCH(props.apiVersion),
+                    VK_API_VERSION_MAJOR(props.driverVersion),
+                    VK_API_VERSION_MINOR(props.driverVersion),
+                    VK_API_VERSION_PATCH(props.driverVersion));
+        }
+    }
+    SDL_free(devices);
+}
+
+/* ---- Phase 3: ReXGlue Android runtime ---- */
+
+/* The GPU plugin name moved between SDK releases (rexgpu-xenos-vulkan on the
+ * pinned v0.13.1, rexgpu-xenos elsewhere), so accept either. */
+static bool LoadGpuPlugin()
+{
+    const char* candidates[] = {
+        "librexgpu-xenos-vulkan.so",
+        "librexgpu-xenos.so",
+        "librexgpu-xenos-vk.so",
+    };
+    for (const char* name : candidates) {
+        void* handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+        if (handle) {
+            SDL_Log("runtime: %s loaded", name);
+            /* Kept loaded deliberately: the runtime registers module providers
+             * at load time and stays resident for the whole game session. */
+            return true;
+        }
+        SDL_Log("runtime: %s not present (%s)", name, dlerror());
+    }
+    return false;
+}
+
+static void LoadRequiredRuntime()
+{
+    /* Core set every recompiled title links against. A missing entry is a
+     * packaging bug: the APK must stage the whole out/ directory. */
+    const char* required[] = {
+        "librexbase.so",
+        "librexkernel.so",
+        "librexppc.so",
+    };
+    bool all_loaded = true;
+    for (const char* name : required) {
+        void* handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+        if (handle) {
+            SDL_Log("runtime: %s loaded", name);
+        } else {
+            all_loaded = false;
+            Verdict("PGR4SMOKE: FAIL runtime library missing");
+            SDL_Log("runtime: %s failed: %s", name, dlerror());
+        }
+    }
+    if (!LoadGpuPlugin()) {
+        all_loaded = false;
+        Verdict("PGR4SMOKE: FAIL Xenos GPU plugin missing");
+    }
+    g_required_runtime_loaded = all_loaded;
+}
+
+/* Full inventory: whatever librex*.so the APK ships, from the app lib dir
+ * (Android exports it to the process as LD_LIBRARY_PATH). Informational. */
+static void LogRuntimeInventory()
+{
+    const char* ld_path = getenv("LD_LIBRARY_PATH");
+    if (!ld_path || !*ld_path) {
+        SDL_Log("runtime inventory: LD_LIBRARY_PATH not set, skipping scan");
+        return;
+    }
+    std::string first_dir;
+    const char* colon = std::strchr(ld_path, ':');
+    first_dir.assign(ld_path, colon ? static_cast<size_t>(colon - ld_path) : std::strlen(ld_path));
+
+    DIR* dir = opendir(first_dir.c_str());
+    if (!dir) {
+        SDL_Log("runtime inventory: cannot open %s (%s)", first_dir.c_str(), strerror(errno));
+        return;
+    }
+    int rex_count = 0;
+    struct dirent* entry = nullptr;
+    while ((entry = readdir(dir)) != nullptr) {
+        const std::string name = entry->d_name;
+        if (name.size() < 10 || name.compare(0, 6, "librex") != 0 ||
+            name.compare(name.size() - 3, 3, ".so") != 0) {
+            continue;
+        }
+        ++rex_count;
+        void* handle = dlopen(name.c_str(), RTLD_NOW | RTLD_LOCAL);
+        SDL_Log("runtime[%d]: %s %s", rex_count, name.c_str(), handle ? "ok" : "FAILED");
+        /* intentionally no dlclose: stay resident like a game session */
+    }
+    closedir(dir);
+    SDL_Log("runtime inventory: %d librex* modules in %s", rex_count, first_dir.c_str());
+}
+
+/* ---- Phase 4: recompiled game code probe ---- */
+
+static void ProbeGameCode()
+{
+    void* game = dlopen("libpgr4_recompiled.so", RTLD_NOW | RTLD_LOCAL);
+    if (game) {
+        Verdict("PGR4SMOKE: recompiled game code present (libpgr4_recompiled.so)");
+        SDL_Log("game: recompiled code loaded — full boot path is next (Gate B)");
+        /* Kept loaded; a later Gate wires the game boot into this shell. */
+    } else {
+        SDL_Log("game: libpgr4_recompiled.so absent (%s)", dlerror());
+        Verdict("PGR4SMOKE: game code absent (expected until you run codegen with your own disc)");
+    }
+}
+
+int main(int argc, char* argv[])
+{
+    (void)argc;
+    (void)argv;
+
+    Verdict("PGR4SMOKE: starting PGR4 Android shell Gate A (no game data)");
+
+    /* ---- Phase 1: SDL providers ---- */
+    const SDL_InitFlags init_flags = SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD;
+    if (!SDL_Init(init_flags)) {
+        Verdict("PGR4SMOKE: FAIL SDL_Init");
+        SDL_Log("SDL_Init error: %s", SDL_GetError());
+        return 1;
+    }
+    SDL_Log("SDL %d.%d.%d initialized (video+audio+gamepad)",
+            SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
+            SDL_VERSIONNUM_MINOR(SDL_GetVersion()),
+            SDL_VERSIONNUM_MICRO(SDL_GetVersion()));
+    LogProviders();
+
+    char* pref_path = SDL_GetPrefPath("whiteh", "pgr4-android");
+    if (pref_path) {
+        SDL_Log("game data dir: %s", pref_path);
+        SDL_free(pref_path);
+    }
+
+    /* ---- Phase 2: Vulkan surface ---- */
+    SDL_Window* window = SDL_CreateWindow("PGR4 Android shell", 1280, 720,
+                                          SDL_WINDOW_VULKAN | SDL_WINDOW_FULLSCREEN |
+                                              SDL_WINDOW_RESIZABLE);
+    if (!window) {
+        Verdict("PGR4SMOKE: FAIL SDL_CreateWindow(VULKAN)");
+        SDL_Log("SDL_CreateWindow error: %s", SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
+
+    Uint32 extension_count = 0;
+    const char* const* extensions = SDL_Vulkan_GetInstanceExtensions(&extension_count);
+    if (!extensions) {
+        Verdict("PGR4SMOKE: FAIL SDL_Vulkan_GetInstanceExtensions");
+        SDL_Log("error: %s", SDL_GetError());
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 1;
+    }
+    SDL_Log("vulkan instance extensions requested by SDL:");
+    for (Uint32 i = 0; i < extension_count; ++i) {
+        SDL_Log("  ext[%u]: %s", i, extensions[i]);
+    }
+
+    /* The Android Vulkan loader is resolved at runtime, exactly like the
+     * ReXGlue Xenos provider resolves kVulkanLoader ("libvulkan.so"). */
+    void* loader = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+    if (!loader) {
+        Verdict("PGR4SMOKE: FAIL dlopen(libvulkan.so)");
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 1;
+    }
+    const auto vk_create_instance = reinterpret_cast<PFN_vkCreateInstance>(
+        dlsym(loader, "vkCreateInstance"));
+    const auto vk_get_proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+        dlsym(loader, "vkGetInstanceProcAddr"));
+    const auto vk_enumerate_devices = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(
+        vk_get_proc ? vk_get_proc(VK_NULL_HANDLE, "vkEnumeratePhysicalDevices") : nullptr);
+    const auto vk_device_props = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+        vk_get_proc ? vk_get_proc(VK_NULL_HANDLE, "vkGetPhysicalDeviceProperties") : nullptr);
+    if (!vk_create_instance || !vk_get_proc) {
+        Verdict("PGR4SMOKE: FAIL vulkan loader symbols");
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 1;
+    }
+
+    VkApplicationInfo app_info{};
+    app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app_info.pApplicationName = "pgr4-android-shell";
+    app_info.apiVersion = VK_API_VERSION_1_1;
+    VkInstanceCreateInfo instance_info{};
+    instance_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    instance_info.pApplicationInfo = &app_info;
+    instance_info.enabledExtensionCount = extension_count;
+    instance_info.ppEnabledExtensionNames = extensions;
+
+    VkInstance instance = VK_NULL_HANDLE;
+    VkResult result = vk_create_instance(&instance_info, nullptr, &instance);
+    if (result != VK_SUCCESS || instance == VK_NULL_HANDLE) {
+        Verdict("PGR4SMOKE: FAIL vkCreateInstance");
+        SDL_Log("vkCreateInstance result: %d", static_cast<int>(result));
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 1;
+    }
+    LogVulkanDevices(instance, vk_enumerate_devices, vk_device_props);
+
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    if (!SDL_Vulkan_CreateSurface(window, instance, nullptr, &surface)) {
+        Verdict("PGR4SMOKE: FAIL SDL_Vulkan_CreateSurface");
+        SDL_Log("SDL_Vulkan_CreateSurface error: %s", SDL_GetError());
+        const auto vk_destroy_instance = reinterpret_cast<PFN_vkDestroyInstance>(
+            vk_get_proc(instance, "vkDestroyInstance"));
+        if (vk_destroy_instance) {
+            vk_destroy_instance(instance, nullptr);
+        }
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 1;
+    }
+    g_surface_created = true;
+    Verdict("PGR4SMOKE: PASS Vulkan Android surface created");
+
+    /* ---- Phase 3: ReXGlue runtime ---- */
+    LoadRequiredRuntime();
+    LogRuntimeInventory();
+
+    /* ---- Phase 4: recompiled game code ---- */
+    ProbeGameCode();
+
+    /* ---- Phase 5: pump events briefly, then shut down cleanly ---- */
+    const Uint64 deadline = SDL_GetTicks() + 30000; /* self-terminating smoke run */
+    bool quit_requested = false;
+    while (!quit_requested && SDL_GetTicks() < deadline) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_QUIT ||
+                event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+                quit_requested = true;
+            }
+        }
+        SDL_Delay(16);
+    }
+
+    const auto vk_destroy_surface = reinterpret_cast<PFN_vkDestroySurfaceKHR>(
+        vk_get_proc(instance, "vkDestroySurfaceKHR"));
+    if (vk_destroy_surface) {
+        vk_destroy_surface(instance, surface, nullptr);
+    }
+    const auto vk_destroy_instance = reinterpret_cast<PFN_vkDestroyInstance>(
+        vk_get_proc(instance, "vkDestroyInstance"));
+    if (vk_destroy_instance) {
+        vk_destroy_instance(instance, nullptr);
+    }
+    dlclose(loader);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+
+    if (g_providers_listed && g_surface_created && g_required_runtime_loaded) {
+        Verdict("PGR4SMOKE: PASS clean shutdown after full Gate A");
+        return 0;
+    }
+    Verdict("PGR4SMOKE: FAIL incomplete Gate A run");
+    return 1;
+}
