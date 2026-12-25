@@ -69,6 +69,7 @@ public class Pgr4LauncherActivity extends Activity {
                 + "\nVuelve a seleccionarla para verificar sus archivos.");
         final Button btnCheck = findViewById(R.id.btnCheck);
         final Button btnStart = findViewById(R.id.btnStart);
+        btnStart.setText("PRUEBA DEL RUNTIME");
         final Button btnLog = findViewById(R.id.btnLog);
         final Spinner spScale = findViewById(R.id.spScale);
         final Spinner spFps = findViewById(R.id.spFps);
