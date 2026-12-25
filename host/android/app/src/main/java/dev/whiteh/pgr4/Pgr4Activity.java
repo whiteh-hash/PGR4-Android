@@ -1,6 +1,7 @@
 package dev.whiteh.pgr4;
 
 import android.os.Bundle;
+import android.view.ViewGroup;
 
 import org.libsdl.app.SDLActivity;
 
@@ -21,6 +22,9 @@ public class Pgr4Activity extends SDLActivity {
         super.onCreate(savedInstanceState);
         // The shell appends every verdict line here; the launcher displays it.
         NativeGate.setLogPath(new File(getFilesDir(), "gate_report.txt").getAbsolutePath());
+        getWindow().getDecorView().post(() -> addContentView(new Pgr4TouchHud(this),
+                new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT)));
     }
 
     @Override
@@ -30,6 +34,12 @@ public class Pgr4Activity extends SDLActivity {
             "pgr4_shell"
         };
     }
+
+    public static native void nativeSetSteer(float value);
+    public static native void nativeSetThrottle(float value);
+    public static native void nativeSetBrake(float value);
+    public static native void nativeSetHandbrake(boolean down);
+    public static native void nativeSetPause(boolean down);
 
     /**
      * Called from native (pgr4_shell.cpp) via JNI on the SDL thread. Toasts
