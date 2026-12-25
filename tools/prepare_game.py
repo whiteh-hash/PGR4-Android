@@ -195,6 +195,26 @@ def find_file(root: Path, name: str, limit: int = 2000) -> Path | None:
     return None
 
 
+def find_patched_xex(root: Path, limit: int = 2000) -> Path | None:
+    """Locate <dump>/TitleUpdate/default.xex (the TU-patched image)."""
+    stack = [root]
+    visited = 0
+    while stack and visited < limit:
+        current = stack.pop()
+        visited += 1
+        if not current.is_dir():
+            continue
+        for child in current.iterdir():
+            if not child.is_dir():
+                continue
+            if child.name.lower() == "titleupdate":
+                candidate = child / "default.xex"
+                if candidate.is_file():
+                    return candidate
+            stack.append(child)
+    return None
+
+
 def find_tu_candidates(root: Path, limit: int = 2000) -> list[Path]:
     found: list[Path] = []
     stack = [root]
@@ -228,37 +248,57 @@ def rewrite_manifest(reference: Path, game_root: Path, patched_xex: Path,
     replaced = {"name": False, "game_root": False, "file_path": False,
                 "out_directory_path": False}
     in_functions_table = False
-    for line in lines:
+    index = 0
+    while index < len(lines):
+        line = lines[index]
         stripped = line.strip()
         if stripped.startswith("["):
             in_functions_table = stripped.startswith("[entrypoint.functions]")
             out.append(line)
+            index += 1
             continue
         key = stripped.split("=", 1)[0].strip() if "=" in stripped else ""
         if key == "sdk_version":
             out.append("# sdk_version is rewritten by codegen itself; left untouched")
+            index += 1
             continue
         if key == "game_root":
             out.append(f'game_root = "{game_root.as_posix()}"')
             replaced["game_root"] = True
+            index += 1
             continue
         if key == "file_path":
             out.append(f'file_path = "{patched_xex.as_posix()}"')
             replaced["file_path"] = True
+            index += 1
             continue
         if key == "out_directory_path":
             out.append('out_directory_path = "generated/default"')
             replaced["out_directory_path"] = True
+            index += 1
             continue
         if key == "name" and not in_functions_table:
             out.append('name = "pgr4_recompiled"')
             replaced["name"] = True
+            index += 1
             continue
         if key == "includes":
+            # The upstream entry is a multi-line array:
+            #   includes = [
+            #     "config/d3d_functions.toml",
+            #   ]
+            # Drop the whole array (Android renders the Xenos command stream
+            # through the SDK's Vulkan provider), not just the opening line,
+            # or the orphaned string lines would break the TOML parse.
             out.append("# includes = [\"config/d3d_functions.toml\"] dropped for Android:")
             out.append("# the SDK's Xenos Vulkan provider renders the command stream.")
+            index += 1
+            while index < len(lines) and "]" not in lines[index]:
+                index += 1
+            index += 1  # the closing bracket line
             continue
         out.append(line)
+        index += 1
     missing = [k for k, done in replaced.items() if not done]
     if missing:
         raise SystemExit(f"manifest rewrite did not find keys: {missing}")
@@ -301,23 +341,29 @@ def main(argv: list[str]) -> int:
     base = validate_xex(base_path, "base XEX")
 
     patched = None
+    patched_path = None
     if args.patched_xex:
+        patched_path = args.patched_xex
         patched = validate_xex(args.patched_xex, "patched XEX")
     else:
-        candidate = find_file(root, "TitleUpdate/default.xex")
+        candidate = find_patched_xex(root)
         if candidate is None:
             info("no TitleUpdate/default.xex inside the dump; apply the TU on your "
                  "PC (xextool or upstream pgr4_launcher) and pass --patched-xex, or "
                  "let the runtime use the staged TU package")
         elif candidate.is_file():
+            patched_path = candidate
             patched = validate_xex(candidate, "patched XEX")
 
     if base is not None and patched is not None:
         check(patched.title_id == base.title_id,
               "patched XEX title id matches the base XEX", patched.title_id_text)
-        check(patched.version > patched.base_version,
-              "patched XEX carries an applied update (version > base version)",
-              f"version={patched.version_text} base={patched.base_version_text}")
+        # PGR4's canonical TU#2 XEX carries version == base_version (both
+        # 0.0.2.1, verified against the official TU_16L61VP package), so the
+        # decisive check is that the patched image is newer than the disc's.
+        check(patched.version > base.version,
+              "patched XEX is newer than the base image",
+              f"patched={patched.version_text} base={base.version_text}")
 
     tu_candidates = [args.tu] if args.tu is not None else find_tu_candidates(root)
     if tu_candidates:
@@ -339,8 +385,14 @@ def main(argv: list[str]) -> int:
               "the game does not launch without it")
 
     if base is not None:
+        entrypoint = patched_path if patched_path is not None else base_path
+        if patched_path is None:
+            info("WARNING: the codegen entrypoint is the BASE XEX because no "
+                 "TU#2-patched XEX was found. The manifest's setjmp/longjmp and "
+                 "entry addresses are TU#2 addresses — apply the title update and "
+                 "re-run before generating code.")
         rewrite_manifest(args.reference_manifest, root,
-                         patched if patched is not None else base_path,
+                         entrypoint,
                          args.out / "pgr4_recompiled_manifest.toml")
 
     if args.sdk_bin:

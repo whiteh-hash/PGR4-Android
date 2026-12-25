@@ -77,11 +77,23 @@ else ()
   # rexglue_project wires codegen (generated/sources.cmake), the recompiler
   # options and the pgr4_recompiled_codegen target. The generated sources are
   # produced by the host codegen run, so the Android-side imported rexglue
-  # tool never executes unless codegen inputs change.
-  rexglue_project(pgr4_recompiled)
+  # tool never executes unless codegen inputs change. The upstream manifest
+  # writes the codegen output one level below generated/ (generated/default),
+  # so the OUTPUT_DIR must match it or the source list would read empty.
+  rexglue_project(pgr4_recompiled OUTPUT_DIR generated/default)
 
   add_library(pgr4_recompiled SHARED pgr4_android_bridge.cpp)
   rexglue_setup_target(pgr4_recompiled NO_COPY)
+  # On x86_64 the large code model's GOTOFF64 relocations require
+  # non-preemptible (hidden) guest symbols inside the shared library. The
+  # bridge keeps its own explicit default-visibility exports above; Android
+  # (aarch64) links fine either way, so the flag stays x86_64-only.
+  if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    target_compile_options(pgr4_recompiled PRIVATE -fvisibility=hidden)
+    if (TARGET pgr4_recompiled_recompiled)
+      target_compile_options(pgr4_recompiled_recompiled PRIVATE -fvisibility=hidden)
+    endif ()
+  endif ()
 endif ()
 
 add_custom_command(TARGET pgr4_recompiled POST_BUILD

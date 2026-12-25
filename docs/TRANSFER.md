@@ -40,8 +40,10 @@ The expected upload is tens of MB, not gigabytes.
    every SHA-256 server-side, cross-checks the user's device-computed
    `SHA256SUMS`, and parses the XEX2/STFS structures with the **same rules**
    as `tools/prepare_game.py` (Execution Info block, title id must be
-   `4D5307F9`, patched XEX = version > base version, `TU_` name must decode
-   to the same title id, STFS magic PIRS/CON/LIVE). Result: verdict
+   `4D5307F9`, the newest PGR4 XEX is the patched one — PGR4's canonical
+   TU#2 XEX carries version == base_version `0.0.2.1`, so "version > base
+   version" cannot separate them —, `TU_` name must decode to the same
+   title id, STFS magic PIRS/CON/LIVE). Result: verdict
    `READY` / `PARTIAL` / `BLOCKED` in the run summary plus a
    `MANIFEST-VERIFIED.txt` artifact listing every file with size, hash,
    parsed fields and verdict.
