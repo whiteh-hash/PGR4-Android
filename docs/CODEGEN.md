@@ -11,7 +11,12 @@ runs entirely on your machine. Never redistribute the output.
    a Games-on-Demand dump, convert it with
    [god2iso](https://github.com/raburton/god2iso) as upstream suggests.
 2. The PGR4 **Title Update #2** package (the game does not launch without a
-   title update).
+   title update). That is the file named
+   `TU_16L61VP_0000004000000.00000000000G1` (or `TU_`-prefixed) inside your
+   dump. Do **not** confuse it with console dashboard updates such as
+   `su20076000_00000000` — those carry `$flash_*` system files and the
+   system title id `FFFE07D1`, and the pipeline rejects them with an
+   explicit error.
 3. Optional: DLC packages (STFS) — the PC build reads them from the game
    folder's `Content\` directory.
 
@@ -29,15 +34,27 @@ runs entirely on your machine. Never redistribute the output.
    upstream recompilation is `TU_16L61VP_0000004000000.00000000000G1`
    (Title Update #2, per upstream DLC&TU.md) — your dump's own copy is
    enough, no other ISO is needed.
-3. Verifies the patched XEX (`<dump>/TitleUpdate/default.xex` from the
-   upstream pgr4_launcher flow, or pass `--patched-xex`): the title id must
-   match and the applied version must exceed the base version.
-4. Rewrites the codegen manifest for this tree from the upstream reference
+3. Parses the TU package as a real STFS volume (`tools/stfs.py`): reads the
+   XContent metadata (content type, execution-info title id), verifies
+   every block SHA-1 against the package's own hash tables, and rejects
+   packages whose metadata title id differs from the game (dashboard
+   system updates, other titles).
+4. Resolves the TU-patched XEX (`<dump>/TitleUpdate/default.xex`):
+     - if the TU package carries the **full patched image**, it is extracted
+       automatically to that path (no xextool needed),
+     - an already-patched XEX from the upstream pgr4_launcher flow is
+       accepted (`--patched-xex`),
+     - a delta-only TU (`.xexp` entries, no `default.xex`) fails with the
+       upstream xextool instruction.
+   The patched XEX is re-parsed and its versions are verified against the
+   base image.
+5. Rewrites the codegen manifest for this tree from the upstream reference
    (`tools/pgr4_manifest_upstream.reference.toml`), dropping the D3D midasm
    include — on Android the Xenos command stream is rendered by the SDK's
    Vulkan provider, not a native D3D12 renderer.
 
 ```sh
+python3 tools/test_stfs.py                  # STFS reader unit tests (synthetic packages)
 python3 tools/test_prepare_game.py          # parser unit tests (synthetic headers)
 python3 tools/prepare_game.py --game-root /path/to/PGR4-Files \
     [--patched-xex /path/to/TitleUpdate/default.xex] \

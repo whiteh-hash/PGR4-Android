@@ -16,6 +16,14 @@ Source of truth: `tools/prepare_game.py` + the upstream manifest reference
 | `TitleUpdate/default.xex` — the TU#2-patched XEX | **the codegen entrypoint file** (`file_path` in the manifest; the manifest's setjmp/longjmp and entry addresses are TU2 addresses) | same order |
 | TU#2 package `TU_16L61VP_0000004000000.00000000000G1` (STFS) or a raw `.xexp` | validates the update (STFS signature + title id encoded in the `TU_` name); the game does not launch without a title update | a few MiB |
 
+> **Not a TU:** console dashboard update files such as
+> `su20076000_00000000` (PIRS, 28 `$flash_*` entries, metadata title id
+> `FFFE07D1`, content type Installer) are Xbox 360 **system** updates. They
+> are valid STFS packages — the pipeline verifies all their block SHA-1s —
+> but they are not PGR4 content and are rejected by the metadata title-id
+> cross-check. The PGR4 Title Update is the `TU_`-prefixed package inside
+> your dump.
+
 So the answer to "original XEX, patched XEX or both?" is **both**, plus the
 TU#2 package. Everything else in the ~5.8 GB tree — content volumes, tracks,
 cars, audio, `.xmo`/`.xmop` videos, DLC, saves — is **runtime data**: it

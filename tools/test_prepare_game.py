@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import prepare_game  # noqa: E402
+import test_stfs  # noqa: E402 — synthetic STFS builder
 
 
 def build_xex2(title_id: int, version: int, base_version: int) -> bytes:
@@ -56,12 +57,15 @@ def main() -> int:
     # 3. TU package magic recognition on synthetic STFS bytes.
     with tempfile.TemporaryDirectory() as tmp:
         tu = Path(tmp) / prepare_game.CANONICAL_TU_NAME
-        tu.write_bytes(b"PIRS" + b"\x00" * 0x100)
+        tu.write_bytes(b"PIRS" + b"\x00" * 0x800)
         info_obj = prepare_game.parse_tu_package(tu)
         check(bool(info_obj) and info_obj.get("canonical") is True,
               "canonical TU recognised by filename")
         check(info_obj.get("name_title_id") == 0x4D5307F9,
               "TU title id cross-check value")
+        # the zero-filled body is not a real STFS volume: recorded, not faked
+        check(info_obj.get("stfs") is None and info_obj.get("stfs_error"),
+              "broken STFS body reported instead of invented")
 
         # 4. Manifest rewrite: paths set, D3D include dropped, functions kept.
         reference = Path(tmp) / "reference.toml"
@@ -95,6 +99,30 @@ def main() -> int:
         check(False, "non-XEX input raises")
     except Exception:
         check(True, "non-XEX input raises")
+
+    # 6. A real synthetic TU package: STFS parse + patched XEX extraction.
+    with tempfile.TemporaryDirectory() as tmp:
+        patched_xex = test_stfs.build_xex2_like()
+        tu_bytes = test_stfs.build_stfs(
+            [("default.xex", patched_xex, True)],
+            title_id=0x4D5307F9, version=0x00000201, base_version=0x00000001)
+        tu = Path(tmp) / "TU_16L61VP_0000004000000.00000000000G1"
+        tu.write_bytes(tu_bytes)
+        info_obj = prepare_game.parse_tu_package(tu)
+        check(bool(info_obj) and info_obj.get("stfs") is not None,
+              "synthetic TU parses as STFS")
+        check(info_obj.get("has_default_xex") is True, "TU carries default.xex")
+        check(info_obj.get("title_id") == 0x4D5307F9,
+              "TU metadata title id read")
+        root = Path(tmp) / "dump"
+        root.mkdir()
+        extracted = prepare_game.extract_patched_xex(info_obj["stfs"], root)
+        check(extracted is not None and extracted.is_file(),
+              "patched XEX extracted to the dump tree")
+        parsed = prepare_game.validate_xex(extracted, "patched XEX (test)")
+        check(parsed is not None and parsed.title_id == 0x4D5307F9,
+              "extracted XEX re-parses with the matching title id")
+        check(extracted.read_bytes() == patched_xex, "extracted bytes identical")
 
     print("\nALL TESTS PASSED" if not failures else f"\n{len(failures)} FAILURES")
     return 0 if not failures else 1

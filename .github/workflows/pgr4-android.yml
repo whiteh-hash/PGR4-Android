@@ -13,6 +13,7 @@ on:
       - "scripts/**"
       - "host/**"
       - "game/**"
+      - "tools/**"
       - ".github/workflows/pgr4-android.yml"
   workflow_dispatch:
 
@@ -24,6 +25,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  gate-b-tool-tests:
+    name: Gate B tool tests (XEX2 + STFS)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Pipeline parser tests (Python, synthetic fixtures)
+        run: |
+          python3 tools/test_stfs.py
+          python3 tools/test_prepare_game.py
+
+      - name: On-device XexValidator regression tests (Java)
+        run: |
+          mkdir -p build/test-classes
+          javac -d build/test-classes \
+            host/android/app/src/main/java/dev/whiteh/pgr4/XexValidator.java \
+            tools/XexValidatorTest.java
+          java -cp build/test-classes XexValidatorTest
+
   build-rexglue-android:
     name: ReXGlue Android arm64-v8a runtime
     runs-on: ubuntu-24.04

@@ -172,8 +172,15 @@ Pending limitations:
 
 1. On-device gameplay is unproven until a user builds and stages
    `libpgr4_recompiled.so`; the repo fakes nothing.
-2. TU delta application is not implemented on-device: use the upstream PC
-   flow (pgr4_launcher / xextool) to produce TitleUpdate/default.xex.
+2. TU packages that carry the full patched XEX are now extracted
+   automatically by `tools/prepare_game.py` (PC-side, with block SHA-1
+   verification from the package's own hash tables). Delta-only TUs
+   (`.xexp` entries) still need the upstream PC flow
+   (pgr4_launcher / xextool) to produce TitleUpdate/default.xex. The
+   on-device XexValidator reads the XEX's own header_size since 0.7.2 —
+   the retail PGR4 disc XEX keeps its Execution Info at 0x1764, beyond the
+   fixed 0x800-byte window that previously made every retail dump fail
+   with "bloque Execution Info inesperado".
 3. The upstream manifest was generated against SDK 0.10; the keys are
    validated against the 0.13.1 schema, but the first real codegen run may
    surface renames.

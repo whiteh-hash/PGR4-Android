@@ -34,6 +34,7 @@ PCGamingWiki catalogs, December 2026) — this repo fills that gap.
 | Gate A (toolchain) | ReXGlue runtime compiles + links for arm64-v8a (API 28) | proven in CI |
 | Gate A (shell) | SDL3 boot, Vulkan Android surface, full runtime load check, game-code probe, packaged as an installable APK | this repo, CI-built |
 | Gate B (game boot) | title bridge (`pgr4_recompiled_entry`), boot path in the shell, contract-verified in CI with a stub init header; game code from your own ISO + Title Update #2 | host wiring merged — codegen pending |
+| Gate B (inputs) | on-device XEX2 validation (header-sized window, regression-tested) + TU STFS parsing with block SHA-1 verification and patched-XEX extraction (`tools/stfs.py`, `tools/prepare_game.py`) | this repo, CI-tested |
 | Gate C (playable) | Data pipeline on-device, touch controls, per-device fixes | roadmap |
 
 CI on every push: build the full ReXGlue Android runtime (17+ shared libs)

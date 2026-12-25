@@ -10,15 +10,22 @@ It performs the REAL checks and REAL transforms of the Gate B pipeline:
   2. Locate the Title Update package, cross-check its name-encoded title id
      against the XEX, and compare it with the canonical TU required by the
      upstream recompilation (DLC&TU.md: TU_16L61VP_0000004000000.00000000000G1).
-  3. Resolve the TU-PATCHED XEX (TitleUpdate/default.xex):
+  3. Parse the TU package as STFS (tools/stfs.py): verify its own block
+     hashes and cross-check the title id stored in its XContent metadata —
+     a dashboard system update (su20076000-style, title id FFFE07D1) is
+     rejected here with an explicit error.
+  4. Resolve the TU-PATCHED XEX (TitleUpdate/default.xex):
        - accept an already-patched XEX (upstream pgr4_launcher flow), or
-       - apply a raw XEXP with xextool when the user supplies it.
+       - extract it straight from the TU package when it carries the full
+         patched image (written to <game-root>/TitleUpdate/default.xex), or
+       - fail with the upstream xextool instruction when the TU only ships
+         .xexp delta patches.
      The patched XEX is re-parsed and its versions are verified.
-  4. Write the codegen manifest for THIS tree from the upstream reference
+  5. Write the codegen manifest for THIS tree from the upstream reference
      manifest (paths rewritten; the D3D midasm include is dropped because the
      Android build uses the SDK's Xenos Vulkan provider, not a native D3D12
      renderer).
-  5. Optionally run `rexglue codegen` (host SDK build) to produce the
+  6. Optionally run `rexglue codegen` (host SDK build) to produce the
      generated C++ under game/generated/.
 
 Every step prints a real PASS/FAIL verdict. The script NEVER fakes success:
@@ -32,6 +39,9 @@ import argparse
 import struct
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stfs  # noqa: E402 — tools/stfs.py, same directory
 
 XEX2_MAGIC = b"XEX2"
 XEX_HEADER_EXECUTION_INFO = 0x00040006
@@ -158,12 +168,14 @@ def decode_title_code(code: str) -> int:
 
 
 def parse_tu_package(path: Path) -> dict | None:
-    data = path.read_bytes()[:0x400]
-    if len(data) < 0x20:
+    """Validate the TU package: STFS volume, metadata and contents."""
+    data = path.read_bytes()
+    if len(data) < 0x400:
         check(False, "TU package: file too small", path.name)
         return None
     magic = data[0x00:0x04]
-    result = {"path": path, "magic": magic, "name": path.name}
+    result = {"path": path, "magic": magic, "name": path.name,
+              "stfs": None, "stfs_error": None}
     check(magic in STFS_MAGICS, "TU package: STFS content signature (PIRS/CON/LIVE)",
           f"{path.name} magic={magic.decode('latin1')!r}")
     code = path.name[3:10] if path.name.upper().startswith("TU_") else ""
@@ -176,6 +188,27 @@ def parse_tu_package(path: Path) -> dict | None:
              "XEX cross-check instead")
     if path.name == CANONICAL_TU_NAME:
         result["canonical"] = True
+
+    if magic in STFS_MAGICS:
+        try:
+            pkg = stfs.StfsPackage(data)
+        except stfs.StfsError as exc:
+            result["stfs_error"] = str(exc)
+            check(False, "TU package: STFS volume parse", str(exc))
+            return result
+        result["stfs"] = pkg
+        ei = pkg.execution_info
+        result["title_id"] = ei.title_id
+        result["title_id_text"] = ei.title_id_text
+        result["content_type"] = pkg.content_type
+        files = pkg.files()
+        result["files"] = files
+        result["has_default_xex"] = any(f.name.lower() == "default.xex" for f in files)
+        result["xexp_names"] = [f.name for f in files
+                                if f.name.lower().endswith(".xexp")]
+        check(True, "TU package: STFS volume parsed",
+              f"{len(files)} files, metadata title id {ei.title_id_text}, "
+              f"version {ei.version_text}")
     return result
 
 
@@ -230,6 +263,27 @@ def find_tu_candidates(root: Path, limit: int = 2000) -> list[Path]:
             elif child.name.upper().startswith("TU_"):
                 found.append(child)
     return found
+
+
+def extract_patched_xex(pkg: stfs.StfsPackage, game_root: Path) -> Path | None:
+    """Write the TU-carried patched XEX to <game-root>/TitleUpdate/default.xex.
+
+    Mirrors the layout the upstream pgr4_launcher flow produces, so a later
+    run of this tool (or the on-device import scan) finds it in place. The
+    caller has already verified the package block hashes.
+    """
+    entry = pkg.find("default.xex")
+    if entry is None:
+        return None
+    target = game_root / "TitleUpdate" / "default.xex"
+    if target.is_file():
+        info(f"{target} already exists; keeping it")
+        return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(pkg.read_file(entry))
+    check(True, "patched XEX extracted from the TU package",
+          f"{entry.length} bytes -> {target}")
+    return target
 
 
 # ---------------------------------------------------------------- manifest
@@ -340,31 +394,8 @@ def main(argv: list[str]) -> int:
         return finish()
     base = validate_xex(base_path, "base XEX")
 
-    patched = None
-    patched_path = None
-    if args.patched_xex:
-        patched_path = args.patched_xex
-        patched = validate_xex(args.patched_xex, "patched XEX")
-    else:
-        candidate = find_patched_xex(root)
-        if candidate is None:
-            info("no TitleUpdate/default.xex inside the dump; apply the TU on your "
-                 "PC (xextool or upstream pgr4_launcher) and pass --patched-xex, or "
-                 "let the runtime use the staged TU package")
-        elif candidate.is_file():
-            patched_path = candidate
-            patched = validate_xex(candidate, "patched XEX")
-
-    if base is not None and patched is not None:
-        check(patched.title_id == base.title_id,
-              "patched XEX title id matches the base XEX", patched.title_id_text)
-        # PGR4's canonical TU#2 XEX carries version == base_version (both
-        # 0.0.2.1, verified against the official TU_16L61VP package), so the
-        # decisive check is that the patched image is newer than the disc's.
-        check(patched.version > base.version,
-              "patched XEX is newer than the base image",
-              f"patched={patched.version_text} base={base.version_text}")
-
+    # ---- Title Update package: STFS parse, metadata cross-check, integrity
+    tu = None
     tu_candidates = [args.tu] if args.tu is not None else find_tu_candidates(root)
     if tu_candidates:
         tu = parse_tu_package(tu_candidates[0])
@@ -380,9 +411,58 @@ def main(argv: list[str]) -> int:
                      "package differs — verify it really is Title Update #2")
         check(tu_candidates[0].stat().st_size > 0x1000, "TU package has a plausible size",
               f"{tu_candidates[0].stat().st_size} bytes")
+        pkg = tu.get("stfs") if tu else None
+        if pkg is not None:
+            ok, counted, bad = pkg.verify_blocks()
+            check(ok, "TU package block hashes (SHA-1, from its own tables)",
+                  f"{counted} blocks verified" + (f", bad: {bad[:4]}" if bad else ""))
+            if base is not None and pkg.execution_info.title_id != 0:
+                check(pkg.execution_info.title_id == base.title_id,
+                      "TU metadata title id matches the XEX title id",
+                      f"package={pkg.execution_info.title_id_text} "
+                      f"xex={base.title_id_text}")
     else:
         check(False, "Title Update package found in the dump",
               "the game does not launch without it")
+
+    # ---- patched XEX resolution: --patched-xex, dump tree, or the TU package
+    patched = None
+    patched_path = None
+    if args.patched_xex:
+        patched_path = args.patched_xex
+        patched = validate_xex(args.patched_xex, "patched XEX")
+    else:
+        candidate = find_patched_xex(root)
+        if candidate is not None and candidate.is_file():
+            patched_path = candidate
+            patched = validate_xex(candidate, "patched XEX")
+        elif tu is not None and tu.get("stfs") is not None:
+            xexp_names = tu.get("xexp_names") or []
+            right_title = (base is not None
+                           and tu.get("title_id") == base.title_id)
+            if xexp_names and not tu.get("has_default_xex") and right_title:
+                check(False, "TU package carries delta patches, not the full XEX",
+                      ", ".join(xexp_names[:4]) + " — apply them with the upstream "
+                      "PC flow (pgr4_launcher / xextool) and re-run with --patched-xex")
+            else:
+                extracted = extract_patched_xex(tu["stfs"], root)
+                if extracted is not None:
+                    patched_path = extracted
+                    patched = validate_xex(extracted, "patched XEX (from TU)")
+        if patched_path is None:
+            info("no TU#2-patched XEX available; apply the title update on your "
+                 "PC (xextool or upstream pgr4_launcher) and pass --patched-xex, "
+                 "or stage a TU package that carries the full patched image")
+
+    if base is not None and patched is not None:
+        check(patched.title_id == base.title_id,
+              "patched XEX title id matches the base XEX", patched.title_id_text)
+        # PGR4's canonical TU#2 XEX carries version == base_version (both
+        # 0.0.2.1, verified against the official TU_16L61VP package), so the
+        # decisive check is that the patched image is newer than the disc's.
+        check(patched.version > base.version,
+              "patched XEX is newer than the base image",
+              f"patched={patched.version_text} base={base.version_text}")
 
     if base is not None:
         entrypoint = patched_path if patched_path is not None else base_path
