@@ -114,7 +114,7 @@ public final class Pgr4LauncherActivity extends Activity {
     /** Copies every selected file, retaining the source directory structure. */
     private ImportResult importTree(Uri tree) {
         ImportResult result = new ImportResult();
-        File target = getExternalFilesDir(null);
+        File external = getExternalFilesDir(null);\n        File target = external == null ? null : new File(external, "whiteh/pgr4-android");
         if (target == null) { result.error = "almacenamiento privado no disponible"; return result; }
         ArrayDeque<Node> pending = new ArrayDeque<>();
         Set<String> visited = new HashSet<>();
@@ -135,8 +135,8 @@ public final class Pgr4LauncherActivity extends Activity {
                         String mime = cursor.getString(2);
                         if (name == null || name.equals(".") || name.equals("..") || name.contains("/")) continue;
                         String relative = node.relative.isEmpty() ? name : node.relative + File.separator + name;
-                        File out = new File(target, "game/" + relative);
-                        if (!out.getCanonicalPath().startsWith(new File(target, "game").getCanonicalPath() + File.separator))
+                        File out = new File(target, relative);
+                        if (!out.getCanonicalPath().startsWith(target.getCanonicalPath() + File.separator))
                             throw new SecurityException("ruta de archivo no válida");
                         if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                             if (!out.exists() && !out.mkdirs()) throw new IllegalStateException("no se pudo crear " + relative);
