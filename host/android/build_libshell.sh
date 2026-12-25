@@ -5,11 +5,16 @@
 # runtime set (out/*.so), libSDL3.so and the NDK's libc++_shared.so.
 #
 # Usage:
-#   ./build_libshell.sh <rexglue-out-dir> <rexglue-sdk-source-root>
+#   ./build_libshell.sh <rexglue-out-dir> <rexglue-sdk-source-root> [game-lib]
 #     <rexglue-out-dir>         e.g. .work/rexglue-sdk/out/android-arm64
 #                               (must contain libSDL3.so and the librex* set)
 #     <rexglue-sdk-source-root> e.g. .work/rexglue-sdk
 #                               (provides thirdparty/sdl3/include headers)
+#     [game-lib]                optional path to libpgr4_recompiled.so built
+#                               from game/CMakeLists.txt (Gate B, see
+#                               docs/CODEGEN.md); also settable as $GAME_LIB.
+#                               When staged, the shell boots the title (Gate
+#                               B) instead of running the Gate A smoke run.
 #
 # Environment:
 #   NDK  path to the Android NDK (r29 pinned by the project workflows)
@@ -63,6 +68,23 @@ done
 # required inside the APK; take the exact one from the NDK the runtime used.
 STL="$TOOLCHAIN/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
 [[ -e "$STL" ]] && install -m 0644 "$STL" "$JNILIBS/libc++_shared.so"
+
+# Gate B: optionally stage the recompiled game code. The shell's Phase 4
+# dlopen picks it up and hands the session over to the title app.
+GAME_LIB="${3:-${GAME_LIB:-}}"
+if [[ -n "$GAME_LIB" ]]; then
+  [[ -f "$GAME_LIB" ]] || { echo "game lib not found: $GAME_LIB" >&2; exit 1; }
+  NM="$TOOLCHAIN/bin/llvm-nm"
+  if "$NM" -D --defined-only "$GAME_LIB" | grep -q "pgr4_recompiled_entry"; then
+    echo "game lib exports pgr4_recompiled_entry: $GAME_LIB"
+  else
+    echo "ERROR: $GAME_LIB does not export pgr4_recompiled_entry." >&2
+    echo "       Build it from game/CMakeLists.txt (docs/CODEGEN.md); the" >&2
+    echo "       symbol is exported by game/pgr4_android_bridge.cpp." >&2
+    exit 1
+  fi
+  install -m 0644 "$GAME_LIB" "$JNILIBS/libpgr4_recompiled.so"
+fi
 
 echo "staged jniLibs:"
 ls -l "$JNILIBS"

@@ -6,6 +6,13 @@
  * the recompiled game will need, and probe whether recompiled game code
  * (libpgr4_recompiled.so) has been provisioned yet.
  *
+ * Gate B: when recompiled game code is present and exports
+ * pgr4_recompiled_entry, the shell hands the session over to the title app
+ * (rex::app::TitleApp inside libpgr4_recompiled.so) instead of running the
+ * smoke window: the SDK's SDL3 UI driver owns the window, Vulkan surface and
+ * frame loop from there, and the shell process exits with the title's exit
+ * code.
+ *
  * All results go to logcat:  adb logcat -s PGR4SMOKE SDL
  *
  * No proprietary game content is used, read, or referenced here. The shell
@@ -25,6 +32,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <stdlib.h>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -204,19 +212,69 @@ static void LogRuntimeInventory()
     SDL_Log("runtime inventory: %d librex* modules in %s", rex_count, first_dir.c_str());
 }
 
-/* ---- Phase 4: recompiled game code probe ---- */
+/* ---- Phase 4: recompiled game code probe and Gate B entry ---- */
 
-static void ProbeGameCode()
+/* Exported by game/pgr4_android_bridge.cpp inside libpgr4_recompiled.so. */
+using GameEntryFn = int (*)(int, char**);
+
+static void* ProbeGameCode()
 {
     void* game = dlopen("libpgr4_recompiled.so", RTLD_NOW | RTLD_LOCAL);
     if (game) {
         Verdict("PGR4SMOKE: recompiled game code present (libpgr4_recompiled.so)");
-        SDL_Log("game: recompiled code loaded — full boot path is next (Gate B)");
-        /* Kept loaded; a later Gate wires the game boot into this shell. */
+        /* Kept loaded; the entry below runs the title for the whole session. */
     } else {
         SDL_Log("game: libpgr4_recompiled.so absent (%s)", dlerror());
         Verdict("PGR4SMOKE: game code absent (expected until you run codegen with your own disc)");
     }
+    return game;
+}
+
+/* Gate B: run the title session inside this process. The bridge's entry does
+ * the full TitleApp lifecycle (Init -> LaunchTitle -> Run -> Shutdown) on
+ * this thread and returns the title's exit code. */
+static int RunGateBBoot(void* game_lib, const char* pref_path)
+{
+    GameEntryFn entry = reinterpret_cast<GameEntryFn>(
+        dlsym(game_lib, "pgr4_recompiled_entry"));
+    if (!entry) {
+        Verdict("PGR4SMOKE: FAIL game entry missing (pgr4_recompiled_entry)");
+        SDL_Log("game: dlsym(pgr4_recompiled_entry) failed: %s", dlerror());
+        SDL_Log("game: rebuild libpgr4_recompiled.so from game/CMakeLists.txt "
+                "(docs/CODEGEN.md)");
+        return 1;
+    }
+    Verdict("PGR4SMOKE: game entry resolved — booting title (Gate B)");
+
+    /* argv the title app receives. --gpu.driver=vulkan selects the Xenos
+     * Vulkan provider (the Android runtime ships no other GPU driver);
+     * --app.root points the SDK's app.* path settings at the app-private
+     * data dir where the game image, title update and saves live. */
+    std::vector<std::string> arg_storage;
+    arg_storage.emplace_back("pgr4_recompiled");
+    arg_storage.emplace_back("--gpu.driver=vulkan");
+    if (pref_path && *pref_path) {
+        arg_storage.emplace_back(std::string("--app.root=") + pref_path);
+    }
+    std::vector<char*> argv;
+    argv.reserve(arg_storage.size());
+    for (std::string& arg : arg_storage) {
+        argv.push_back(arg.data());
+    }
+    SDL_Log("game: title argv:");
+    for (const char* arg : argv) {
+        SDL_Log("game:   %s", arg);
+    }
+
+    const int exit_code = entry(static_cast<int>(argv.size()), argv.data());
+    SDL_Log("game: title session exit code: %d", exit_code);
+
+    char line[128];
+    std::snprintf(line, sizeof(line),
+                  "PGR4SMOKE: %s Gate B title session ended (exit code %d)",
+                  exit_code == 0 ? "PASS" : "FAIL", exit_code);
+    Verdict(line);
+    return exit_code == 0 ? 0 : 1;
 }
 
 int main(int argc, char* argv[])
@@ -224,7 +282,7 @@ int main(int argc, char* argv[])
     (void)argc;
     (void)argv;
 
-    Verdict("PGR4SMOKE: starting PGR4 Android shell Gate A (no game data)");
+    Verdict("PGR4SMOKE: starting PGR4 Android shell (no game data)");
 
     /* ---- Phase 1: SDL providers ---- */
     const SDL_InitFlags init_flags = SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD;
@@ -242,10 +300,30 @@ int main(int argc, char* argv[])
     char* pref_path = SDL_GetPrefPath("whiteh", "pgr4-android");
     if (pref_path) {
         SDL_Log("game data dir: %s", pref_path);
+    }
+
+    /* ---- Phase 2: ReXGlue runtime ---- */
+    LoadRequiredRuntime();
+    LogRuntimeInventory();
+
+    /* ---- Phase 3: recompiled game code + Gate B handover ---- */
+    void* game_lib = ProbeGameCode();
+    if (game_lib) {
+        const int gate_b_exit = RunGateBBoot(game_lib, pref_path);
+        if (pref_path) {
+            SDL_free(pref_path);
+        }
+        /* The title app owns its window and Vulkan surface; nothing else to
+         * tear down here beyond SDL itself. */
+        SDL_Quit();
+        return gate_b_exit;
+    }
+
+    if (pref_path) {
         SDL_free(pref_path);
     }
 
-    /* ---- Phase 2: Vulkan surface ---- */
+    /* ---- Phase 4: Vulkan surface smoke (Gate A, no game data) ---- */
     SDL_Window* window = SDL_CreateWindow("PGR4 Android shell", 1280, 720,
                                           SDL_WINDOW_VULKAN | SDL_WINDOW_FULLSCREEN |
                                               SDL_WINDOW_RESIZABLE);
@@ -330,13 +408,6 @@ int main(int argc, char* argv[])
     }
     g_surface_created = true;
     Verdict("PGR4SMOKE: PASS Vulkan Android surface created");
-
-    /* ---- Phase 3: ReXGlue runtime ---- */
-    LoadRequiredRuntime();
-    LogRuntimeInventory();
-
-    /* ---- Phase 4: recompiled game code ---- */
-    ProbeGameCode();
 
     /* ---- Phase 5: pump events briefly, then shut down cleanly ---- */
     const Uint64 deadline = SDL_GetTicks() + 30000; /* self-terminating smoke run */

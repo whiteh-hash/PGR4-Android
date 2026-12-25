@@ -1,6 +1,7 @@
-name: PGR4 Android ARM64 - Gate A
+name: PGR4 Android ARM64 - Gate A + Gate B contract
 
-# Rebuilds the ReXGlue Android runtime and the PGR4 host shell APK.
+# Rebuilds the ReXGlue Android runtime, the PGR4 host shell APK, and the
+# Gate B bridge contract build (stub init, no game data).
 # The runtime recipe is the one proven in whiteh-hash/Saint-row
 # (android-runtime.yml), re-targeted for the PGR4 port.
 
@@ -11,6 +12,7 @@ on:
       - "patches/rexglue/**"
       - "scripts/**"
       - "host/**"
+      - "game/**"
       - ".github/workflows/pgr4-android.yml"
   workflow_dispatch:
 
@@ -76,6 +78,9 @@ jobs:
           test "$(find .work/rexglue-sdk/out/android-arm64 -type f -name "*.so" | wc -l)" -gt 0
           test "$(find .work/rexglue-sdk/out/android-arm64 -type f -name 'librex*.so' | wc -l)" -ge 8
 
+      - name: Install runtime (CMake package export for find_package consumers)
+        run: cmake --install .work/build-android --prefix .work/rexglue-install
+
       - name: Upload Android runtime build
         if: always()
         uses: actions/upload-artifact@v4
@@ -85,6 +90,15 @@ jobs:
             .work/rexglue-sdk/out/android-arm64/
             .work/build-android/CMakeCache.txt
           if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload Android runtime install tree
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rexglue-android-arm64-install
+          path: .work/rexglue-install/
+          if-no-files-found: error
           retention-days: 7
 
   host-gate-a-apk:
@@ -149,3 +163,52 @@ jobs:
           path: host/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
+
+  game-bridge-contract:
+    name: Gate B bridge contract (stub init, no game data)
+    needs: build-rexglue-android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Install Android SDK and NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install build tools
+        run: |
+          sdkmanager "ndk;29.0.14206865" "cmake;3.31.6"
+          echo "$ANDROID_HOME/cmake/3.31.6/bin" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Download runtime install tree
+        uses: actions/download-artifact@v4
+        with:
+          name: rexglue-android-arm64-install
+          path: artifact
+
+      - name: Configure bridge contract build (stub init)
+        run: |
+          cmake -S game -B game/build-contract -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/29.0.14206865/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=28 \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/artifact" \
+            -DPGR4_ANDROID_STUB_INIT=ON
+
+      - name: Build libpgr4_recompiled.so (bridge + stub)
+        run: cmake --build game/build-contract --target pgr4_recompiled
+
+      - name: Verify the title entry export
+        run: |
+          LIB=game/build-contract/libpgr4_recompiled.so
+          test -f "$LIB"
+          NM="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          "$NM" -D --defined-only "$LIB" | tee /tmp/exports.txt
+          grep -q "pgr4_recompiled_entry" /tmp/exports.txt

@@ -18,6 +18,11 @@ gw/generated/
 *.recomp.cpp
 *.recomp.h
 
+# User-provided codegen inputs and game-lib build outputs (Gate B, docs/CODEGEN.md)
+game/pgr4_recompiled_manifest.toml
+game/gw/
+game/build*/
+
 # IDE
 .idea/
 .vscode/

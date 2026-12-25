@@ -32,19 +32,66 @@ The upstream manifests live in the PGR4-Recomp tree
 (`generated/rexglue.cmake` is (re)produced by this step; the Geometry Wars
 arcade title is generated separately from `gw/gw_manifest.toml`).
 
-## Building the Android APK with game code
+## Building the Android game library and APK (Gate B)
+
+The generated tree lands here (both are git-ignored, never commit them):
+
+```
+game/pgr4_recompiled_manifest.toml     your manifest
+game/generated/                        main title codegen output
+game/gw/                               optional Geometry Wars tree
+```
 
 ```sh
-# drop the generated tree where the host CMake expects it
-#   game/generated/ (main title) + game/gw/generated/ (Geometry Wars)
-NDK=$ANDROID_HOME/ndk/29.0.14206865 \
-  host/android/build_libshell.sh .work/rexglue-sdk/out/android-arm64 .work/rexglue-sdk
+# 1. install the Android runtime as a CMake package (once per runtime build)
+cmake --install .work/build-android --prefix .work/rexglue-install
+
+# 2. build the title shared library on the SDK find_package contract
+cmake -S game -B game/build-android -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/29.0.14206865/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=28 -DANDROID_STL=c++_shared \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$PWD/.work/rexglue-install"
+cmake --build game/build-android --target pgr4_recompiled
+# -> game/build-android/libpgr4_recompiled.so (exports pgr4_recompiled_entry)
+
+# 3. stage it into the shell APK (third argument or $GAME_LIB)
+NDK="$ANDROID_HOME/ndk/29.0.14206865" \
+  host/android/build_libshell.sh .work/rexglue-sdk/out/android-arm64 \
+    .work/rexglue-sdk game/build-android/libpgr4_recompiled.so
 cd host/android && ./gradlew assembleDebug --no-daemon
 ```
 
-The shell's Phase 4 probe flips from `game code absent` to
-`recompiled game code present (libpgr4_recompiled.so)` — that is the Gate B
-entry condition. Wiring the game boot loop (Gate B) is the next milestone.
+Notes:
+
+- `game/CMakeLists.txt` consumes your generated tree through the SDK's own
+  CMake contract (`rexglue_project` + `rexglue_setup_target`, recompiler
+  options included). If Ninja ever tries to re-run codegen with the
+  Android-side `rexglue` tool (it cannot execute on the host), refresh the
+  copied output timestamps with `touch game/generated/*` and rebuild.
+- `build_libshell.sh` verifies the staged game lib actually exports
+  `pgr4_recompiled_entry` before packaging it.
+
+## What you should see (Gate B verdict)
+
+```sh
+adb install -r host/android/app/build/outputs/apk/debug/app-debug.apk
+adb logcat -s PGR4SMOKE SDL
+```
+
+With the game lib staged, the shell log flips from the Gate A smoke run to
+the title session:
+
+```
+PGR4SMOKE: recompiled game code present (libpgr4_recompiled.so)
+PGR4SMOKE: game entry resolved — booting title (Gate B)
+... (rexglue runtime logs: settings, modules, drivers, title load)
+PGR4SMOKE: PASS Gate B title session ended (exit code 0)
+```
+
+`--gpu.driver=vulkan` selects the Xenos Vulkan provider and `--app.root`
+points the title at the app-private data dir below. The shell exits with
+the title's exit code.
 
 ## Data placement (Gate B/C)
 

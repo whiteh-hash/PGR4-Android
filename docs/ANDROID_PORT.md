@@ -9,13 +9,14 @@
 +------------------------------------------------------------------+
 |  pgr4_shell (Gate A shell, C++20, -Wall -Wextra -Werror)         |
 |    1. SDL3 providers (video/audio/gamepad inventory)             |
-|    2. Vulkan Android surface via SDL_Vulkan_CreateSurface        |
-|       (loader dlopen("libvulkan.so"), same kVulkanLoader pattern |
-|        as the ReXGlue Xenos provider)                            |
-|    3. ReXGlue runtime load check (librexbase / librexkernel /    |
+|    2. ReXGlue runtime load check (librexbase / librexkernel /    |
 |       librexppc required; Xenos Vulkan GPU plugin required;      |
 |       full librex* inventory logged from the app lib dir)        |
-|    4. game code probe: dlopen("libpgr4_recompiled.so")           |
+|    3. game code probe: dlopen("libpgr4_recompiled.so")           |
+|       Gate B: dlsym("pgr4_recompiled_entry") and run the title   |
+|       (no smoke window; the SDK's SDL3 UI driver owns the app)   |
+|       Gate A (no game code): Vulkan Android surface via          |
+|       SDL_Vulkan_CreateSurface, then a clean smoke shutdown      |
 +------------------------------------------------------------------+
 |  ReXGlue Android runtime (out/android-arm64, API 28, c++_shared) |
 |    librexbase librexkernel librexppc librexfilesystem librexgpu  |
@@ -23,6 +24,8 @@
 |    librexui librexui-sdl3 librexxam librexapp librexglue ...     |
 +------------------------------------------------------------------+
 |  (Gate B) libpgr4_recompiled.so — generated from your own disc   |
+|    codegen output (game/generated/) + game/pgr4_android_bridge   |
+|    exports pgr4_recompiled_entry(argc, argv) for the shell       |
 +------------------------------------------------------------------+
 ```
 
@@ -48,9 +51,22 @@
   `pgr4_shell` against it and packages the APK. On device,
   `adb logcat -s PGR4SMOKE` must end with
   `PGR4SMOKE: PASS clean shutdown after full Gate A`.
-- **Gate B** — game boot. You generate `libpgr4_recompiled.so` locally from
-  your own PGR4 disc dump + Title Update #2 (docs/CODEGEN.md), drop it into
-  the build, and the game reaches the front-end menus.
+- **Gate B** — game boot. You generate the code locally from your own PGR4
+  disc dump + Title Update #2 (docs/CODEGEN.md), build
+  `libpgr4_recompiled.so` with `game/CMakeLists.txt`, and stage it into the
+  APK with `build_libshell.sh <out> <sdk> <game-lib>`. The shell then hands
+  the session to the title app and the game reaches the front-end menus.
+  The host wiring is in place:
+  - `game/pgr4_android_bridge.cpp` subclasses `rex::app::TitleApp` with the
+    generated `kPPCImageConfig` and exports `pgr4_recompiled_entry(argc,
+    argv)` (the SDK v0.13.1 codegen entry contract; the shell owns `main`).
+  - The shell resolves the entry with `dlsym` and boots the title with
+    `--gpu.driver=vulkan` and `--app.root=<SDL_GetPrefPath>`, exiting with
+    the title's exit code.
+  - CI proves the contract without game data: the `game-bridge-contract` job
+    configures `game/` against the installed Android SDK package with
+    `PGR4_ANDROID_STUB_INIT=ON` (a synthetic init header), links the real
+    SDK and verifies the entry export.
 - **Gate C** — playable. Data pipeline, touch overlay for driving, gamepad
   mapping, per-device GPU workarounds, optimized data packaging (language
   packs trimming, repacked assets) for size.

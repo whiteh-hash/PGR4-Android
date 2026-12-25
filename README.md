@@ -33,12 +33,14 @@ PCGamingWiki catalogs, December 2026) — this repo fills that gap.
 |---|---|---|
 | Gate A (toolchain) | ReXGlue runtime compiles + links for arm64-v8a (API 28) | proven in CI |
 | Gate A (shell) | SDL3 boot, Vulkan Android surface, full runtime load check, game-code probe, packaged as an installable APK | this repo, CI-built |
-| Gate B (game boot) | `libpgr4_recompiled.so` from your own ISO + Title Update #2; game boots to menus | pending codegen |
+| Gate B (game boot) | title bridge (`pgr4_recompiled_entry`), boot path in the shell, contract-verified in CI with a stub init header; game code from your own ISO + Title Update #2 | host wiring merged — codegen pending |
 | Gate C (playable) | Data pipeline on-device, touch controls, per-device fixes | roadmap |
 
-CI on every push: build the full ReXGlue Android runtime (17+ shared libs),
-compile the host shell against it, package `pgr4-android-gatea-apk` and
-verify its contents.
+CI on every push: build the full ReXGlue Android runtime (17+ shared libs)
+and its CMake package install, compile the host shell against it, package
+`pgr4-android-gatea-apk` and verify its contents, and build the Gate B
+bridge against a synthetic init header (`game-bridge-contract`, no game
+data) to prove the title-entry contract.
 
 ## Repo layout
 
@@ -46,6 +48,7 @@ verify its contents.
 patches/rexglue/       six Android ARM64 adaptations for ReXGlue SDK v0.13.1
 scripts/               apply/verify scripts for the pinned SDK
 host/android/          Gradle host app (SDL3 activity + pgr4_shell native)
+game/                  Gate B: title bridge + CMake build of libpgr4_recompiled.so
 docs/ANDROID_PORT.md   architecture and gate plan
 docs/CODEGEN.md        how to generate the game code from your own disc
 ```
