@@ -14,6 +14,20 @@ if not (adreno_root / "CMakeLists.txt").is_file():
     raise SystemExit(f"Missing libadrenotools source tree: {adreno_root}")
 repo = Path(__file__).resolve().parent.parent
 
+
+
+
+def replace_once(relative_path: str, old: str, new: str) -> None:
+    path = root / relative_path
+    content = path.read_text(encoding="utf-8")
+    count = content.count(old)
+    if count != 1:
+        raise SystemExit(
+            f"{relative_path}: expected one exact upstream block, found {count}; "
+            "the pinned SDK source may have changed"
+        )
+    path.write_text(content.replace(old, new, 1), encoding="utf-8")
+
 replace_once(
     "CMakeLists.txt",
     """project(
@@ -33,19 +47,6 @@ set(PGR4_ADRENOTOOLS_ROOT "${adreno_root.as_posix()}")
 add_subdirectory("${PGR4_ADRENOTOOLS_ROOT}" "${CMAKE_BINARY_DIR}/adrenotools")
 # Floor only.""",
 )
-
-
-
-def replace_once(relative_path: str, old: str, new: str) -> None:
-    path = root / relative_path
-    content = path.read_text(encoding="utf-8")
-    count = content.count(old)
-    if count != 1:
-        raise SystemExit(
-            f"{relative_path}: expected one exact upstream block, found {count}; "
-            "the pinned SDK source may have changed"
-        )
-    path.write_text(content.replace(old, new, 1), encoding="utf-8")
 
 
 # Platform identity: CMake treats Android as UNIX, so it must be tested first.
