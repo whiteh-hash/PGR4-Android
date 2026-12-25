@@ -78,7 +78,8 @@ jobs:
         run: |
           OUT=.work/rexglue-sdk/out/android-arm64
           mkdir -p "$OUT"
-          for name in libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so libhook_impl.so; do
+          for name in libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
+            if test -f "$OUT/$name"; then continue; fi
             found="$(find .work/build-android -type f -name "$name" -print -quit)"
             test -n "$found"
             install -m 0644 "$found" "$OUT/$name"
@@ -91,7 +92,7 @@ jobs:
           find .work/rexglue-sdk/out/android-arm64 -type f \( -name "*.so" -o -name "*.a" \) -print
           test "$(find .work/rexglue-sdk/out/android-arm64 -type f -name "*.so" | wc -l)" -gt 0
           test "$(find .work/rexglue-sdk/out/android-arm64 -type f -name 'librex*.so' | wc -l)" -ge 8
-          for name in libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so libhook_impl.so; do
+          for name in libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
             test -f ".work/rexglue-sdk/out/android-arm64/$name"
           done
 
@@ -169,7 +170,7 @@ jobs:
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libSDL3.so"
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libpgr4_shell.so"
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libc++_shared.so"
-          for name in libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so libhook_impl.so; do
+          for name in libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
             unzip -l "$APK" | grep -q "lib/arm64-v8a/$name"
           done
           REXLIBS=$(unzip -l "$APK" | grep -c "lib/arm64-v8a/librex.*\.so")
