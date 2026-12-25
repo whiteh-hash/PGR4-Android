@@ -460,7 +460,7 @@ replace_once(
 replace_once(
     "src/gpu/CMakeLists.txt",
     "target_link_libraries(rexgpu ${REX_GPU_SCOPE} rexbase)",
-    "target_link_libraries(rexgpu ${REX_GPU_SCOPE} rexbase)\\ntarget_link_libraries(rexgpu PRIVATE adrenotools)",
+    "target_link_libraries(rexgpu ${REX_GPU_SCOPE} rexbase)\ntarget_link_libraries(rexgpu PRIVATE adrenotools)",
 )
 
 replace_once(
