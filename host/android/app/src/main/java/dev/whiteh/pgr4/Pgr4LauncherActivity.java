@@ -2,6 +2,7 @@ package dev.whiteh.pgr4;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.database.Cursor;
 import android.os.Bundle;
@@ -13,11 +14,15 @@ import android.widget.TextView;
 
 import java.util.ArrayDeque;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 
 /** Clean PGR4 entry screen. Only exposes actions that are implemented. */
 public final class Pgr4LauncherActivity extends Activity {
     private static final int PICK_GAME_FOLDER = 4104;
+    private static final String PREFS = "pgr4";
+    private static final String KEY_GAME_TREE = "game_tree_uri";
+    private static final String KEY_INTRO_VIDEO = "intro_video_uri";
     private static final int FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION
             | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION;
     private TextView folderStatus;
@@ -33,7 +38,13 @@ public final class Pgr4LauncherActivity extends Activity {
         importButton = findViewById(R.id.btnImport);
         importButton.setOnClickListener(v -> openFolderPicker());
 
-        String saved = getPreferences(MODE_PRIVATE).getString("game_tree_uri", null);
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String saved = prefs.getString(KEY_GAME_TREE, null);
+        if (saved == null) {
+            // Migrate the folder link saved by pre-0.4 launcher versions.
+            saved = getPreferences(MODE_PRIVATE).getString(KEY_GAME_TREE, null);
+            if (saved != null) prefs.edit().putString(KEY_GAME_TREE, saved).apply();
+        }
         if (saved != null) {
             folderStatus.setText("Carpeta guardada. Toca IMPORTAR JUEGO para volver a verificarla.");
         }
@@ -54,40 +65,47 @@ public final class Pgr4LauncherActivity extends Activity {
                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         try { getContentResolver().takePersistableUriPermission(tree, granted); }
         catch (SecurityException ignored) { }
-        getPreferences(MODE_PRIVATE).edit().putString("game_tree_uri", tree.toString()).apply();
 
         importButton.setEnabled(false);
         folderStatus.setText("Analizando archivos de PGR4…");
         new Thread(() -> {
-            boolean xex = findFile(tree, "default.xex");
-            boolean update = findTitleUpdate(tree);
+            Scan scan = scanTree(tree);
+            // Cache the startup cinematic for the intro screen; a null value
+            // clears a stale cache from a previous import.
+            String introUri = scan.introDocId == null ? null
+                    : DocumentsContract.buildDocumentUriUsingTree(tree, scan.introDocId).toString();
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString(KEY_GAME_TREE, tree.toString())
+                    .putString(KEY_INTRO_VIDEO, introUri)
+                    .apply();
             runOnUiThread(() -> {
                 importButton.setEnabled(true);
-                if (xex) {
-                    folderStatus.setText("✓ Copia detectada: default.xex"
-                            + (update ? "\n✓ Title Update detectado" : "")
-                            + "\n\nLa carpeta quedó vinculada. El motor todavía necesita el módulo recompilado del juego para iniciar la carrera.");
-                } else {
+                StringBuilder sb = new StringBuilder();
+                if (scan.xex) sb.append("✓ Copia detectada: default.xex\n");
+                if (scan.update) sb.append("✓ Title Update detectado\n");
+                if (scan.introName != null) sb.append("✓ Cinemática de inicio: ").append(scan.introName).append("\n");
+                else if (scan.xmoSeen) sb.append("• Vídeos XMO del disco detectados; la cinemática de inicio necesita un intro.mp4 decodificado\n");
+                if (!scan.xex) {
                     folderStatus.setText("No se encontró default.xex en esa carpeta. Selecciona la carpeta raíz que contiene los archivos extraídos de PGR4.");
+                } else {
+                    sb.append("\nLa carpeta quedó vinculada. El motor todavía necesita el módulo recompilado del juego para iniciar la carrera.");
+                    folderStatus.setText(sb.toString());
                 }
             });
         }, "pgr4-folder-scan").start();
     }
 
-    private boolean findFile(Uri tree, String target) {
-        return scan(tree, name -> target.equalsIgnoreCase(name));
+    private static final class Scan {
+        boolean xex;
+        boolean update;
+        boolean xmoSeen;
+        String introDocId;
+        String introName;
     }
 
-    private boolean findTitleUpdate(Uri tree) {
-        return scan(tree, name -> {
-            String n = name.toLowerCase(java.util.Locale.ROOT);
-            return n.contains("title update") || n.contains("titleupdate") || n.endsWith(".tu");
-        });
-    }
-
-    private interface NameMatch { boolean matches(String name); }
-
-    private boolean scan(Uri tree, NameMatch match) {
+    /** One bounded walk of the tree: game copy, title update and startup cinematic. */
+    private Scan scanTree(Uri tree) {
+        Scan scan = new Scan();
         ArrayDeque<String> pending = new ArrayDeque<>();
         Set<String> visited = new HashSet<>();
         try {
@@ -106,7 +124,18 @@ public final class Pgr4LauncherActivity extends Activity {
                         String childId = cursor.getString(0);
                         String name = cursor.getString(1);
                         String mime = cursor.getString(2);
-                        if (name != null && match.matches(name)) return true;
+                        if (name != null) {
+                            String n = name.toLowerCase(Locale.ROOT);
+                            if (n.equals("default.xex")) scan.xex = true;
+                            if (n.contains("title update") || n.contains("titleupdate") || n.endsWith(".tu")) scan.update = true;
+                            boolean playable = n.endsWith(".mp4") || n.endsWith(".webm");
+                            boolean introLike = n.contains("intro") || n.contains("attract") || n.contains("cinema");
+                            if (playable && introLike && scan.introDocId == null) {
+                                scan.introDocId = childId;
+                                scan.introName = name;
+                            }
+                            if (n.endsWith(".xmo") || n.endsWith(".xmop")) scan.xmoSeen = true;
+                        }
                         if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                             pending.addLast(childId);
                         }
@@ -114,6 +143,6 @@ public final class Pgr4LauncherActivity extends Activity {
                 }
             }
         } catch (Exception ignored) { }
-        return false;
+        return scan;
     }
 }

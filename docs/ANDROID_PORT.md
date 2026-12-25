@@ -88,14 +88,29 @@
 - Gamepad recommended for driving; touch overlay is planned for Gate C
 
 
-## Android intro and game-folder selection (0.4)
+## Android intro, startup cinematic and game-folder selection (0.4-cinematic)
 
-- The launcher now opens through an original animated PGR4-themed intro screen
-  with CONTINUAR / OMITIR. It is a native animated presentation, not the
-  proprietary in-game movie; no PGR4 video or game assets are distributed.
+- The app opens with the ORIGINAL PGR4 title cinematic when one is staged from
+  the user's own game copy. The Xbox 360 disc stores its movies as XMO
+  containers (WMV9/VC-1 video + XMA audio); the Android media stack cannot
+  decode XMO, so a PC-side decode to MP4 (H.264 + AAC) is required first. The
+  staged file is looked up in this order: `Android/data/dev.whiteh.pgr4/files/
+  intro.mp4` (also `pgr4_intro.mp4`, `cinematic.mp4`, or `media|movies|video|
+  videos/intro.mp4`), then an intro/attract/cinematic-named MP4 or WebM inside
+  the imported game folder (tree URI cached by the import scan), then the
+  cached URI alone. Playback is fullscreen with tap-to-skip plus a short
+  "TOCA LA PANTALLA PARA OMITIR" toast; completion, error or tap advances to
+  the animated intro below.
+- Without a staged cinematic the app falls back to an original animated
+  PGR4-themed intro screen with CONTINUAR / OMITIR, plus a one-line hint: it
+  reports when the game folder already contains XMO movies (so the user knows
+  a PC-side decode is all that is missing). It is a native presentation; no
+  PGR4 video or game assets are bundled or distributed in the APK.
 - IMPORTAR CARPETA DEL JUEGO uses Android's Storage Access Framework, persists
-  the selected tree permission, and scans it for default.xex and likely Title
-  Update files. The selected folder is not copied into the APK.
+  the selected tree permission, and scans it (one bounded walk, 5000 nodes)
+  for default.xex, likely Title Update files, and an intro-like MP4/WebM for
+  the startup cinematic (cached as `intro_video_uri`). The selected folder is
+  not copied into the APK.
 - Important: XEX selection is not code generation. The current Gate B build
   still needs the user's generated game C++ and libpgr4_recompiled.so as
   described in CODEGEN.md. The button is labelled PRUEBA DEL RUNTIME so the
