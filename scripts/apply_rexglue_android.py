@@ -2,6 +2,7 @@
 """Apply the pinned Android adaptations to a clean ReXGlue v0.13.1 checkout."""
 
 from pathlib import Path
+import re
 import shutil
 import sys
 
@@ -584,7 +585,7 @@ thirdparty_cmake.write_text(thirdparty_text, encoding="utf-8")
 # The SDK's third-party audit (rexglue_check_third_party_rows) fails the build
 # when a folder under thirdparty/ has no row in the appendix table. AdrenoTools
 # is fetched by the Android CI instead of shipped as an SDK submodule, so its
-# row is added here, right after the table separator.
+# row is appended as the last row of the 'Folders in thirdparty' table.
 appendix_path = root / "docs/site/pages/appendix/third-party.md"
 appendix_text = appendix_path.read_text(encoding="utf-8")
 if "| libadrenotools |" in appendix_text:
@@ -592,17 +593,23 @@ if "| libadrenotools |" in appendix_text:
 heading_at = appendix_text.find("## Folders in `thirdparty`")
 if heading_at < 0:
     raise SystemExit("third-party.md is missing the 'Folders in thirdparty' section")
-separator_at = appendix_text.find("| ---", heading_at)
-if separator_at < 0:
-    raise SystemExit("third-party.md table separator not found")
-row_end = appendix_text.index("\n", separator_at)
+next_heading_at = appendix_text.find("\n## ", heading_at + 1)
+section_end = next_heading_at + 1 if next_heading_at >= 0 else len(appendix_text)
+section = appendix_text[heading_at:section_end]
+section_rows = list(re.finditer(r"^\|[^\n]*\|$", section, re.MULTILINE))
 adreno_row = (
     "| libadrenotools | fetched by the Android port CI | "
     "[bylaws/libadrenotools](https://github.com/bylaws/libadrenotools) | BSD-2-Clause | "
     "`libadrenotools/LICENSE` | `rexgpu` (Android Vulkan driver loader) | "
     "license text, library source, relinking allowed |"
 )
-appendix_text = appendix_text[:row_end + 1] + adreno_row + "\n" + appendix_text[row_end + 1:]
+if section_rows:
+    insert_at = heading_at + section_rows[-1].end()
+    appendix_text = appendix_text[:insert_at] + "\n" + adreno_row + appendix_text[insert_at:]
+else:
+    heading_line_end = appendix_text.index("\n", heading_at)
+    appendix_text = (appendix_text[:heading_line_end + 1] + "\n" + adreno_row
+                     + appendix_text[heading_line_end + 1:])
 appendix_path.write_text(appendix_text, encoding="utf-8")
 
 checks = {
