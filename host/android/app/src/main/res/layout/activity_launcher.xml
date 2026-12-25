@@ -104,6 +104,26 @@
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
+            <Button
+                android:id="@+id/btnImport"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_button_primary"
+                android:text="IMPORTAR CARPETA DEL JUEGO"
+                android:textColor="@color/launcher_bg"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/folderHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Selecciona la carpeta extraída de PGR4. Se buscará default.xex y el Title Update."
+                android:textColor="@color/launcher_text_dim"
+                android:textSize="12sp" />
+
             <TextView
                 android:id="@+id/gameHint"
                 android:layout_width="match_parent"
