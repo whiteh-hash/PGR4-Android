@@ -19,11 +19,14 @@ import java.io.File;
 public class Pgr4Activity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-        // The shell appends every verdict line here; the launcher displays it.
+        // Load the native host and configure the Vulkan loader before SDL starts
+        // its native thread, so ReXGlue cannot race the selected driver settings.
+        System.loadLibrary("SDL3");
+        System.loadLibrary("pgr4_shell");
         NativeGate.setLogPath(new File(getFilesDir(), "gate_report.txt").getAbsolutePath());
         nativeConfigureGpuDriver(GpuDriverManager.selectedDir(this), GpuDriverManager.selectedName(this),
                 getApplicationInfo().nativeLibraryDir);
+        super.onCreate(savedInstanceState);
         getWindow().getDecorView().post(() -> addContentView(new Pgr4TouchHud(this),
                 new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT)));
