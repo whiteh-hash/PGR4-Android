@@ -14,6 +14,7 @@ import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.ImageView;
@@ -66,10 +67,10 @@ public final class Pgr4IntroActivity extends Activity {
     }
     private void openLauncher(){startActivity(new Intent(this,Pgr4LauncherActivity.class));finish();}
     private int dp(float v){return (int)(v*getResources().getDisplayMetrics().density+0.5f);}
-    private static final class Frame extends View{
+    private static final class Frame extends FrameLayout{
         private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
         private final long start=SystemClock.uptimeMillis();
-        Frame(Activity a){super(a);}
+        Frame(Activity a){super(a);setWillNotDraw(false);}
         @Override protected void onDraw(Canvas c){
             super.onDraw(c); float w=getWidth(),h=getHeight(),t=((SystemClock.uptimeMillis()-start)%2600)/2600f;
             p.setShader(new LinearGradient(0,0,w,h,Color.TRANSPARENT,0x553E4958,Shader.TileMode.CLAMP));
