@@ -54,6 +54,80 @@ static bool g_surface_created = false;
 static bool g_required_runtime_loaded = false;
 static std::string g_report_path;
 
+static SDL_JoystickID g_touch_joystick_id = 0;
+static SDL_Joystick* g_touch_joystick = nullptr;
+
+static bool InitTouchGamepad()
+{
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.vendor_id = 0x1209;
+    desc.product_id = 0x5047;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_LEFTX) |
+                     (1u << SDL_GAMEPAD_AXIS_LEFTY) |
+                     (1u << SDL_GAMEPAD_AXIS_RIGHTX) |
+                     (1u << SDL_GAMEPAD_AXIS_RIGHTY) |
+                     (1u << SDL_GAMEPAD_AXIS_LEFT_TRIGGER) |
+                     (1u << SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+    desc.button_mask = (1u << SDL_GAMEPAD_BUTTON_SOUTH) |
+                       (1u << SDL_GAMEPAD_BUTTON_EAST) |
+                       (1u << SDL_GAMEPAD_BUTTON_WEST) |
+                       (1u << SDL_GAMEPAD_BUTTON_NORTH) |
+                       (1u << SDL_GAMEPAD_BUTTON_START) |
+                       (1u << SDL_GAMEPAD_BUTTON_BACK) |
+                       (1u << SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) |
+                       (1u << SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    desc.name = "PGR4 Android Touch Controller";
+    g_touch_joystick_id = SDL_AttachVirtualJoystick(&desc);
+    if (!g_touch_joystick_id) {
+        SDL_Log("touch gamepad attach failed: %s", SDL_GetError());
+        return false;
+    }
+    g_touch_joystick = SDL_OpenJoystick(g_touch_joystick_id);
+    if (!g_touch_joystick) {
+        SDL_Log("touch gamepad open failed: %s", SDL_GetError());
+        SDL_DetachVirtualJoystick(g_touch_joystick_id);
+        g_touch_joystick_id = 0;
+        return false;
+    }
+    SDL_SetJoystickPlayerIndex(g_touch_joystick, 0);
+    SDL_Log("touch gamepad attached (SDL virtual joystick id=%u)", g_touch_joystick_id);
+    return true;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_whiteh_pgr4_Pgr4Activity_nativeSetSteer(JNIEnv*, jclass, jfloat value)
+{
+    if (g_touch_joystick) SDL_SetJoystickVirtualAxis(g_touch_joystick, SDL_GAMEPAD_AXIS_LEFTX,
+        static_cast<Sint16>(SDL_clamp(value, -1.0f, 1.0f) * 32767.0f));
+}
+extern "C" JNIEXPORT void JNICALL
+Java_dev_whiteh_pgr4_Pgr4Activity_nativeSetThrottle(JNIEnv*, jclass, jfloat value)
+{
+    if (g_touch_joystick) SDL_SetJoystickVirtualAxis(g_touch_joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,
+        static_cast<Sint16>(SDL_clamp(value, 0.0f, 1.0f) * 32767.0f));
+}
+extern "C" JNIEXPORT void JNICALL
+Java_dev_whiteh_pgr4_Pgr4Activity_nativeSetBrake(JNIEnv*, jclass, jfloat value)
+{
+    if (g_touch_joystick) SDL_SetJoystickVirtualAxis(g_touch_joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER,
+        static_cast<Sint16>(SDL_clamp(value, 0.0f, 1.0f) * 32767.0f));
+}
+extern "C" JNIEXPORT void JNICALL
+Java_dev_whiteh_pgr4_Pgr4Activity_nativeSetHandbrake(JNIEnv*, jclass, jboolean down)
+{
+    if (g_touch_joystick) SDL_SetJoystickVirtualButton(g_touch_joystick, SDL_GAMEPAD_BUTTON_WEST, down);
+}
+extern "C" JNIEXPORT void JNICALL
+Java_dev_whiteh_pgr4_Pgr4Activity_nativeSetPause(JNIEnv*, jclass, jboolean down)
+{
+    if (g_touch_joystick) SDL_SetJoystickVirtualButton(g_touch_joystick, SDL_GAMEPAD_BUTTON_START, down);
+}
+
+
 /* In-app log (launcher reads this file): every Verdict line is appended, so
  * the last Gate A run is always visible inside the app, no adb needed. */
 static void ReportAppend(const char* line)
@@ -568,6 +642,7 @@ int main(int argc, char* argv[])
             SDL_VERSIONNUM_MINOR(SDL_GetVersion()),
             SDL_VERSIONNUM_MICRO(SDL_GetVersion()));
     LogProviders();
+    if (!InitTouchGamepad()) Verdict("PGR4SMOKE: WARN touch virtual gamepad unavailable");
 
     char* pref_path = SDL_GetPrefPath("whiteh", "pgr4-android");
     if (pref_path) {
