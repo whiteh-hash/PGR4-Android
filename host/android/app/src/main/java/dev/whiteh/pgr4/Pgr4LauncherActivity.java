@@ -66,7 +66,7 @@ public class Pgr4LauncherActivity extends Activity {
         });
         String savedTree = getPreferences(MODE_PRIVATE).getString("game_tree_uri", null);
         if (savedTree != null) folderHint.setText("Carpeta guardada: " + Uri.parse(savedTree).getLastPathSegment()
-                + "\\nVuelve a seleccionarla para verificar sus archivos.");
+                + "\nVuelve a seleccionarla para verificar sus archivos.");
         final Button btnCheck = findViewById(R.id.btnCheck);
         final Button btnStart = findViewById(R.id.btnStart);
         final Button btnLog = findViewById(R.id.btnLog);
@@ -98,6 +98,7 @@ public class Pgr4LauncherActivity extends Activity {
                 prefs.edit().putBoolean("half_textures", isChecked).apply());
 
         btnCheck.setOnClickListener(v -> runChecks());
+        btnStart.setText("PRUEBA DEL RUNTIME");
         btnStart.setOnClickListener(v ->
                 startActivity(new Intent(this, Pgr4Activity.class)));
         btnLog.setOnClickListener(v -> showLogDialog());
