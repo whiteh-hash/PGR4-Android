@@ -62,6 +62,7 @@ inline const rex::ppc::PPCImage kPPCImageConfig{};
   target_include_directories(pgr4_recompiled PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/stub-include"
   )
+  target_compile_definitions(pgr4_recompiled PRIVATE PGR4_ANDROID_STUB_INIT=1)
   target_link_libraries(pgr4_recompiled PRIVATE rex::sdk)
   rexglue_apply_target_settings(pgr4_recompiled)
   rexglue_link_host_allocator(pgr4_recompiled)
