@@ -44,10 +44,10 @@ replace_once(
   LANGUAGES ${REXGLUE_LANGUAGES}
   DESCRIPTION "Xbox 360 Recompilation SDK"
 )
-set(PGR4_ADRENOTOOLS_ROOT "${adreno_root.as_posix()}")
+set(PGR4_ADRENOTOOLS_ROOT "@PGR4_ADRENOTOOLS_ROOT@")
 add_subdirectory("${PGR4_ADRENOTOOLS_ROOT}" "${CMAKE_BINARY_DIR}/adrenotools")
 # Floor only. Bump MAJOR.MINOR for API changes. Patch is derived from git tags
-# in cmake/rex_version.cmake. See docs/RELEASING.md.""",
+# in cmake/rex_version.cmake. See docs/RELEASING.md.""".replace("@PGR4_ADRENOTOOLS_ROOT@", adreno_root.as_posix()),
 )
 
 
