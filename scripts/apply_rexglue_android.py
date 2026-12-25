@@ -5,11 +5,35 @@ from pathlib import Path
 import shutil
 import sys
 
-if len(sys.argv) != 2:
-    raise SystemExit("usage: apply_rexglue_android.py PATH_TO_REXGLUE")
+if len(sys.argv) != 3:
+    raise SystemExit("usage: apply_rexglue_android.py PATH_TO_REXGLUE PATH_TO_LIBADRENOTOOLS")
 
 root = Path(sys.argv[1]).resolve()
+adreno_root = Path(sys.argv[2]).resolve()
+if not (adreno_root / "CMakeLists.txt").is_file():
+    raise SystemExit(f"Missing libadrenotools source tree: {adreno_root}")
 repo = Path(__file__).resolve().parent.parent
+
+replace_once(
+    "CMakeLists.txt",
+    """project(
+  ReXGlue
+  VERSION 0.13.0
+  LANGUAGES ${REXGLUE_LANGUAGES}
+  DESCRIPTION "Xbox 360 Recompilation SDK"
+)
+# Floor only.""",
+    """project(
+  ReXGlue
+  VERSION 0.13.0
+  LANGUAGES ${REXGLUE_LANGUAGES}
+  DESCRIPTION "Xbox 360 Recompilation SDK"
+)
+set(PGR4_ADRENOTOOLS_ROOT "${adreno_root.as_posix()}")
+add_subdirectory("${PGR4_ADRENOTOOLS_ROOT}" "${CMAKE_BINARY_DIR}/adrenotools")
+# Floor only.""",
+)
+
 
 
 def replace_once(relative_path: str, old: str, new: str) -> None:
@@ -430,6 +454,87 @@ replace_once(
 
 # The GPU module also pulls X11/Wayland development packages on non-Apple
 # platforms; Android uses SDL's native Android window and Vulkan surface instead.
+replace_once(
+    "src/gpu/CMakeLists.txt",
+    "target_link_libraries(rexgpu ${REX_GPU_SCOPE} rexbase)",
+    "target_link_libraries(rexgpu ${REX_GPU_SCOPE} rexbase)\\ntarget_link_libraries(rexgpu PRIVATE adrenotools)",
+)
+
+replace_once(
+    "include/rex/platform/dynlib.h",
+    """  bool Attach(const std::filesystem::path& path);
+
+  /** Closes the library. Safe when nothing is loaded. */""",
+    """  bool Attach(const std::filesystem::path& path);
+
+  /** Takes ownership of a handle opened by an external loader such as adrenotools. */
+  void Adopt(void* handle) {
+    Close();
+    handle_ = handle;
+    last_error_.clear();
+  }
+
+  /** Closes the library. Safe when nothing is loaded. */""",
+)
+
+replace_once(
+    "src/gpu/xenos/host/vulkan/vulkan_instance.cpp",
+    """#include <rex/logging/log_category.h>""",
+    """#include <rex/logging/log_category.h>
+#if REX_PLATFORM_ANDROID
+#include <adrenotools/driver.h>
+#include <dlfcn.h>
+#include <cstdlib>
+#endif""",
+)
+
+replace_once(
+    "src/gpu/xenos/host/vulkan/vulkan_instance.cpp",
+    """#else
+  loader_loaded = vulkan_instance->loader_.Load(kVulkanLoader);
+  if (!loader_loaded) {
+    REXUI_FAIL(nullptr, "Failed to load {}", kVulkanLoader);
+  }
+#endif""",
+    """#elif REX_PLATFORM_ANDROID
+  const char* hook_dir = std::getenv("PGR4_NATIVE_LIB_DIR");
+  const char* custom_dir = std::getenv("PGR4_GPU_DRIVER_DIR");
+  const char* custom_name = std::getenv("PGR4_GPU_DRIVER_NAME");
+  if (hook_dir && custom_dir && custom_name) {
+    void* custom_loader = adrenotools_open_libvulkan(
+        RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, nullptr, hook_dir,
+        custom_dir, custom_name, nullptr, nullptr);
+    if (custom_loader) {
+      vulkan_instance->loader_.Adopt(custom_loader);
+      loader_loaded = true;
+      REXUI_INFO("Loaded selected custom Vulkan driver: {}", custom_name);
+    } else {
+      REXUI_WARN("Custom Vulkan driver failed to load; falling back to system driver");
+    }
+  }
+  if (!loader_loaded && hook_dir) {
+    void* system_loader = adrenotools_open_libvulkan(
+        RTLD_NOW, 0, nullptr, hook_dir, nullptr, nullptr, nullptr, nullptr);
+    if (system_loader) {
+      vulkan_instance->loader_.Adopt(system_loader);
+      loader_loaded = true;
+      REXUI_INFO("Loaded system Vulkan driver through AdrenoTools");
+    }
+  }
+  if (!loader_loaded) {
+    loader_loaded = vulkan_instance->loader_.Load(kVulkanLoader);
+  }
+  if (!loader_loaded) {
+    REXUI_FAIL(nullptr, "Failed to load Vulkan through AdrenoTools or {}", kVulkanLoader);
+  }
+#else
+  loader_loaded = vulkan_instance->loader_.Load(kVulkanLoader);
+  if (!loader_loaded) {
+    REXUI_FAIL(nullptr, "Failed to load {}", kVulkanLoader);
+  }
+#endif""",
+)
+
 replace_once(
     "src/gpu/CMakeLists.txt",
     """if (NOT WIN32 AND NOT APPLE)
