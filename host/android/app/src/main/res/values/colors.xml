@@ -3,4 +3,16 @@
     <color name="colorPrimary">#3F51B5</color>
     <color name="colorPrimaryDark">#303F9F</color>
     <color name="colorAccent">#FF4081</color>
+
+    <!-- Launcher (dark racing theme) -->
+    <color name="launcher_bg">#0E1116</color>
+    <color name="launcher_card">#1A2027</color>
+    <color name="launcher_button">#232B33</color>
+    <color name="launcher_text">#F2F5F8</color>
+    <color name="launcher_text_dim">#9AA3AD</color>
+    <color name="launcher_accent">#19D3C5</color>
+    <color name="launcher_ok">#2ECC71</color>
+    <color name="launcher_fail">#FF5252</color>
+    <color name="launcher_warn">#FFB300</color>
+    <color name="launcher_pending">#5A6470</color>
 </resources>

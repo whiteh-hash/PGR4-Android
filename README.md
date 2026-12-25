@@ -74,10 +74,12 @@ NDK="$ANDROID_HOME/ndk/29.0.14206865" \
 cd host/android && ./gradlew assembleDebug --no-daemon
 ```
 
-Install the APK and launch **PGR4 Recomp**. The Gate A verdict is on screen,
-no PC needed: animated color bars while the probes run, then solid
-**green = PASS** / **red = FAIL**, plus a toast; tap the screen to close.
-The full trace is still in logcat:
+Install the APK and open **PGR4 Recomp**. The app starts into a native
+launcher (like the other ReXGlue Android ports): live system status
+(SDL3, Vulkan device, ReXGlue runtime, game code), options, and the log of
+the last run — no PC needed. **INICIAR** runs the SDL shell (Vulkan surface
+smoke, or the title once game code is staged) and returns; the launcher
+shows the verdict. The full trace is still in logcat:
 
 ```sh
 adb logcat -s PGR4SMOKE SDL
