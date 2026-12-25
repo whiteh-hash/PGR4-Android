@@ -58,21 +58,21 @@ public final class Pgr4TouchHud extends View {
         if(action==MotionEvent.ACTION_DOWN || action==MotionEvent.ACTION_POINTER_DOWN) {
             int id=e.getPointerId(index), z=zone(e.getX(index),e.getY(index));
             if(z==NONE) return false;
+            pointers.put(id,z);
             if(z==PAUSE) Pgr4Activity.nativeSetPause(true);
-            else pointers.put(id,z);
             refreshControls();
             return true;
         }
         if(action==MotionEvent.ACTION_MOVE) {
             for(int i=0;i<e.getPointerCount();i++) {
                 int id=e.getPointerId(i);
-                if(pointers.indexOfKey(id)>=0) pointers.put(id,zone(e.getX(i),e.getY(i)));
+                if(pointers.indexOfKey(id)>=0) { int old=pointers.get(id); if(old!=PAUSE) pointers.put(id,zone(e.getX(i),e.getY(i))); }
             }
             refreshControls();
             return true;
         }
         if(action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_POINTER_UP) {
-            int id=e.getPointerId(index), z=zone(e.getX(index),e.getY(index));
+            int id=e.getPointerId(index), z=pointers.get(id, zone(e.getX(index),e.getY(index)));
             if(z==PAUSE) Pgr4Activity.nativeSetPause(false);
             pointers.remove(id);
             refreshControls();
