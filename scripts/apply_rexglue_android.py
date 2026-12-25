@@ -581,6 +581,30 @@ thirdparty_text += (
 )
 thirdparty_cmake.write_text(thirdparty_text, encoding="utf-8")
 
+# The SDK's third-party audit (rexglue_check_third_party_rows) fails the build
+# when a folder under thirdparty/ has no row in the appendix table. AdrenoTools
+# is fetched by the Android CI instead of shipped as an SDK submodule, so its
+# row is added here, right after the table separator.
+appendix_path = root / "docs/site/pages/appendix/third-party.md"
+appendix_text = appendix_path.read_text(encoding="utf-8")
+if "| libadrenotools |" in appendix_text:
+    raise SystemExit("libadrenotools already has a third-party appendix row")
+heading_at = appendix_text.find("## Folders in `thirdparty`")
+if heading_at < 0:
+    raise SystemExit("third-party.md is missing the 'Folders in thirdparty' section")
+separator_at = appendix_text.find("| ---", heading_at)
+if separator_at < 0:
+    raise SystemExit("third-party.md table separator not found")
+row_end = appendix_text.index("\n", separator_at)
+adreno_row = (
+    "| libadrenotools | fetched by the Android port CI | "
+    "[bylaws/libadrenotools](https://github.com/bylaws/libadrenotools) | BSD-2-Clause | "
+    "`libadrenotools/LICENSE` | `rexgpu` (Android Vulkan driver loader) | "
+    "license text, library source, relinking allowed |"
+)
+appendix_text = appendix_text[:row_end + 1] + adreno_row + "\n" + appendix_text[row_end + 1:]
+appendix_path.write_text(appendix_text, encoding="utf-8")
+
 checks = {
     root / "CMakeLists.txt": 'set(REX_PLATFORM "android-arm64")',
     root / "src/base/CMakeLists.txt": "fiber_android.cpp",
@@ -595,6 +619,7 @@ checks = {
     root / "src/base/threading_android.cpp": "g_android_pthread_getname_np",
     root / "src/gpu/CMakeLists.txt": "NOT WIN32 AND NOT APPLE AND NOT ANDROID",
     root / "thirdparty/CMakeLists.txt": "UNIX AND NOT APPLE AND NOT ANDROID",
+    root / "docs/site/pages/appendix/third-party.md": "| libadrenotools |",
 }
 for path, needle in checks.items():
     if needle not in path.read_text(encoding="utf-8"):

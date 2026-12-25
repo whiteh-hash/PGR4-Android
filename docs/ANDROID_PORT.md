@@ -121,3 +121,16 @@
   `res/drawable-nodpi/pgr4_cover.png` used by both the intro screen and the
   launcher header. The earlier vector placeholders (pgr4_logo.xml,
   pgr4_app_icon.xml) were removed.
+- Touch HUD (`Pgr4TouchHud`): a native overlay over the SDL session with
+  steer left/right, gas, brake, handbrake and pause zones; touches feed SDL's
+  virtual gamepad through the `nativeSetSteer/Throttle/Brake/Handbrake/Pause`
+  JNI hooks in `pgr4_shell.cpp`.
+- GPU drivers: CONTROLADOR GRÁFICO imports a Turnip/AdrenoTools driver ZIP
+  (validated as ARM64 ELF, size-capped, zip-slip protected) into private
+  storage; the Vulkan loader is configured through AdrenoTools before SDL's
+  native thread starts (`PGR4_GPU_DRIVER_DIR`/`PGR4_GPU_DRIVER_NAME` +
+  `PGR4_NATIVE_LIB_DIR`).
+- IMPORTAR JUEGO copies the selected game tree into the engine's private data
+  root (default.xex + Title Update required), reports copied files/bytes, and
+  gates the JUGAR button on both the imported data and the presence of
+  `libpgr4_recompiled.so` (`NativeGate.gameStatus`).
