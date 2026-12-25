@@ -26,6 +26,7 @@ import java.util.Set;
 /** PGR4 launcher: imports the user's own game files into SDL's private data root. */
 public final class Pgr4LauncherActivity extends Activity {
     private static final int PICK_GAME_FOLDER = 4104;
+    private static final int PICK_GPU_DRIVER = 4105;
     private static final String PREFS = "pgr4";
     private static final String KEY_GAME_TREE = "game_tree_uri";
     private static final String KEY_INTRO_VIDEO = "intro_video_uri";
@@ -34,6 +35,7 @@ public final class Pgr4LauncherActivity extends Activity {
     private TextView folderStatus;
     private Button importButton;
     private Button playButton;
+    private Button gpuButton;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -44,13 +46,35 @@ public final class Pgr4LauncherActivity extends Activity {
         folderStatus = findViewById(R.id.folderStatus);
         importButton = findViewById(R.id.btnImport);
         playButton = findViewById(R.id.btnPlay);
+        gpuButton = findViewById(R.id.btnGpu);
         importButton.setOnClickListener(v -> openFolderPicker());
         playButton.setOnClickListener(v -> startGameIfReady());
+        gpuButton.setOnClickListener(v -> showGpuDriverDialog());
 
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         String saved = prefs.getString(KEY_GAME_TREE, null);
         if (saved != null) folderStatus.setText("Carpeta vinculada. IMPORTAR JUEGO copia los archivos al almacenamiento del motor.");
         refreshPlayState();
+    }
+
+
+    private void showGpuDriverDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("Controlador gráfico")
+                .setMessage("Seleccionado: " + GpuDriverManager.label(this)
+                        + "\\nLos controladores personalizados requieren reiniciar PGR4.")
+                .setPositiveButton("IMPORTAR ZIP TURNIP", (d, w) -> {
+                    Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    pick.addCategory(Intent.CATEGORY_OPENABLE);
+                    pick.setType("application/zip");
+                    startActivityForResult(pick, PICK_GPU_DRIVER);
+                })
+                .setNeutralButton("USAR SYSTEM", (d, w) -> {
+                    GpuDriverManager.useSystem(this);
+                    folderStatus.setText("Controlador gráfico: System. Se aplicará al próximo inicio.");
+                })
+                .setNegativeButton("CERRAR", null)
+                .show();
     }
 
     private void openFolderPicker() {
@@ -61,6 +85,19 @@ public final class Pgr4LauncherActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == PICK_GPU_DRIVER && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            Uri archive = data.getData();
+            gpuButton.setEnabled(false);
+            folderStatus.setText("Validando e instalando el paquete Vulkan ARM64…");
+            new Thread(() -> {
+                String result = GpuDriverManager.importZip(this, archive);
+                runOnUiThread(() -> {
+                    gpuButton.setEnabled(true);
+                    folderStatus.setText(result + "\\nControlador seleccionado: " + GpuDriverManager.label(this));
+                });
+            }, "pgr4-gpu-driver-import").start();
+            return;
+        }
         if (requestCode != PICK_GAME_FOLDER || resultCode != RESULT_OK
                 || data == null || data.getData() == null) return;
         Uri tree = data.getData();
