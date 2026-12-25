@@ -463,6 +463,19 @@ replace_once(
     "target_link_libraries(rexgpu ${REX_GPU_SCOPE} rexbase)\ntarget_link_libraries(rexgpu PRIVATE adrenotools)",
 )
 
+# vulkan_instance.cpp (which calls adrenotools_open_libvulkan) compiles inside
+# the rexgpu-xenos-vulkan target, not rexgpu, so that target needs the
+# AdrenoTools include path and the static library for the symbol.
+replace_once(
+    "src/gpu/xenos/CMakeLists.txt",
+    "target_compile_definitions(rexgpu-xenos-vulkan PRIVATE REX_GPU_XENOS_STATIC)",
+    """target_compile_definitions(rexgpu-xenos-vulkan PRIVATE REX_GPU_XENOS_STATIC)
+if (TARGET adrenotools)
+  target_include_directories(rexgpu-xenos-vulkan PRIVATE "${PGR4_ADRENOTOOLS_ROOT}/include")
+  target_link_libraries(rexgpu-xenos-vulkan PRIVATE adrenotools)
+endif ()""",
+)
+
 replace_once(
     "include/rex/platform/dynlib.h",
     """  bool Attach(const std::filesystem::path& path);
