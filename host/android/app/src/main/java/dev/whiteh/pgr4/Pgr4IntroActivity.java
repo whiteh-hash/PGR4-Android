@@ -77,10 +77,10 @@ public final class Pgr4IntroActivity extends Activity {
         content.setPadding(dp(28),dp(18),dp(28),dp(22));
         root.addView(content,new FrameLayout.LayoutParams(-1,-1));
         ImageView mark = new ImageView(this);
-        mark.setImageResource(R.drawable.pgr4_logo);
+        mark.setImageResource(R.drawable.pgr4_cover);
         mark.setAdjustViewBounds(true);
         mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        content.addView(mark,new LinearLayout.LayoutParams(dp(260),dp(150)));
+        content.addView(mark,new LinearLayout.LayoutParams(dp(230),dp(230)));
         TextView kicker = label("PROJECT GOTHAM RACING 4",12,0xFFDEE2E8,true);
         content.addView(kicker);
         TextView line = label("THE CITY IS YOUR CIRCUIT",22,Color.WHITE,false);

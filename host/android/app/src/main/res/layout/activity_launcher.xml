@@ -19,7 +19,7 @@
             android:layout_width="104dp"
             android:layout_height="104dp"
             android:contentDescription="PGR4"
-            android:src="@drawable/pgr4_app_icon"
+            android:src="@drawable/pgr4_cover"
             android:scaleType="fitCenter" />
 
         <TextView

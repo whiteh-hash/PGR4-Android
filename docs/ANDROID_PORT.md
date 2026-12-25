@@ -115,4 +115,9 @@
   still needs the user's generated game C++ and libpgr4_recompiled.so as
   described in CODEGEN.md. The button is labelled PRUEBA DEL RUNTIME so the
   Gate A smoke test is not misrepresented as a playable game.
-- The PGR4 logo is included as a vector drawable and used by the intro.
+- The app icon, launcher header and intro artwork come from the user's own
+  PGR4 cover art: rounded launcher icons at `res/mipmap-*/ic_launcher.png`
+  (`android:icon="@mipmap/ic_launcher"`) and the shared cover image at
+  `res/drawable-nodpi/pgr4_cover.png` used by both the intro screen and the
+  launcher header. The earlier vector placeholders (pgr4_logo.xml,
+  pgr4_app_icon.xml) were removed.
