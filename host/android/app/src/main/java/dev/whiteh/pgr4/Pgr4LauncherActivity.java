@@ -1,6 +1,7 @@
 package dev.whiteh.pgr4;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
@@ -10,14 +11,19 @@ import android.provider.DocumentsContract;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
+import java.io.File;
+import java.io.InputStream;
+import java.io.FileOutputStream;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
 
-/** Clean PGR4 entry screen. Only exposes actions that are implemented. */
+/** PGR4 launcher: imports the user's own game files into SDL's private data root. */
 public final class Pgr4LauncherActivity extends Activity {
     private static final int PICK_GAME_FOLDER = 4104;
     private static final String PREFS = "pgr4";
@@ -27,6 +33,7 @@ public final class Pgr4LauncherActivity extends Activity {
             | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION;
     private TextView folderStatus;
     private Button importButton;
+    private Button playButton;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -36,18 +43,14 @@ public final class Pgr4LauncherActivity extends Activity {
         setContentView(R.layout.activity_launcher);
         folderStatus = findViewById(R.id.folderStatus);
         importButton = findViewById(R.id.btnImport);
+        playButton = findViewById(R.id.btnPlay);
         importButton.setOnClickListener(v -> openFolderPicker());
+        playButton.setOnClickListener(v -> startGameIfReady());
 
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         String saved = prefs.getString(KEY_GAME_TREE, null);
-        if (saved == null) {
-            // Migrate the folder link saved by pre-0.4 launcher versions.
-            saved = getPreferences(MODE_PRIVATE).getString(KEY_GAME_TREE, null);
-            if (saved != null) prefs.edit().putString(KEY_GAME_TREE, saved).apply();
-        }
-        if (saved != null) {
-            folderStatus.setText("Carpeta guardada. Toca IMPORTAR JUEGO para volver a verificarla.");
-        }
+        if (saved != null) folderStatus.setText("Carpeta vinculada. IMPORTAR JUEGO copia los archivos al almacenamiento del motor.");
+        refreshPlayState();
     }
 
     private void openFolderPicker() {
@@ -67,82 +70,127 @@ public final class Pgr4LauncherActivity extends Activity {
         catch (SecurityException ignored) { }
 
         importButton.setEnabled(false);
-        folderStatus.setText("Analizando archivos de PGR4…");
+        playButton.setEnabled(false);
+        folderStatus.setText("Importando la copia al almacenamiento privado del motor… No cierres la aplicación.");
         new Thread(() -> {
-            Scan scan = scanTree(tree);
-            // Cache the startup cinematic for the intro screen; a null value
-            // clears a stale cache from a previous import.
-            String introUri = scan.introDocId == null ? null
-                    : DocumentsContract.buildDocumentUriUsingTree(tree, scan.introDocId).toString();
+            ImportResult result = importTree(tree);
+            String introUri = result.introDocId == null ? null
+                    : DocumentsContract.buildDocumentUriUsingTree(tree, result.introDocId).toString();
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                     .putString(KEY_GAME_TREE, tree.toString())
                     .putString(KEY_INTRO_VIDEO, introUri)
+                    .putBoolean("game_data_imported", result.success)
+                    .putBoolean("game_has_xex", result.xex)
+                    .putBoolean("game_has_update", result.update)
                     .apply();
             runOnUiThread(() -> {
                 importButton.setEnabled(true);
-                StringBuilder sb = new StringBuilder();
-                if (scan.xex) sb.append("✓ Copia detectada: default.xex\n");
-                if (scan.update) sb.append("✓ Title Update detectado\n");
-                if (scan.introName != null) sb.append("✓ Cinemática de inicio: ").append(scan.introName).append("\n");
-                else if (scan.xmoSeen) sb.append("• Vídeos XMO del disco detectados; la cinemática de inicio necesita un intro.mp4 decodificado\n");
-                if (!scan.xex) {
-                    folderStatus.setText("No se encontró default.xex en esa carpeta. Selecciona la carpeta raíz que contiene los archivos extraídos de PGR4.");
-                } else {
-                    sb.append("\nLa carpeta quedó vinculada. El motor todavía necesita el módulo recompilado del juego para iniciar la carrera.");
-                    folderStatus.setText(sb.toString());
-                }
+                StringBuilder status = new StringBuilder();
+                if (result.success) status.append("✓ Archivos copiados al directorio del motor\n");
+                else status.append("✕ Importación incompleta: ").append(result.error).append("\n");
+                status.append(result.xex ? "✓ default.xex detectado\n" : "✕ default.xex no encontrado\n");
+                status.append(result.update ? "✓ Title Update detectado\n" : "✕ Title Update no detectado\n");
+                status.append("Archivos copiados: ").append(result.files).append("\n");
+                status.append("Tamaño: ").append(result.bytes / (1024L * 1024L)).append(" MB\n\n");
+                status.append("El código recompilado del juego también debe estar instalado para habilitar JUGAR.");
+                folderStatus.setText(status.toString());
+                refreshPlayState();
             });
-        }, "pgr4-folder-scan").start();
+        }, "pgr4-import-copy").start();
     }
 
-    private static final class Scan {
-        boolean xex;
-        boolean update;
-        boolean xmoSeen;
+    private static final class ImportResult {
+        boolean success, xex, update;
+        int files;
+        long bytes;
+        String error = "error de lectura";
         String introDocId;
-        String introName;
+    }
+    private static final class Node {
+        final String id, relative;
+        Node(String id, String relative) { this.id = id; this.relative = relative; }
     }
 
-    /** One bounded walk of the tree: game copy, title update and startup cinematic. */
-    private Scan scanTree(Uri tree) {
-        Scan scan = new Scan();
-        ArrayDeque<String> pending = new ArrayDeque<>();
+    /** Copies every selected file, retaining the source directory structure. */
+    private ImportResult importTree(Uri tree) {
+        ImportResult result = new ImportResult();
+        File target = getExternalFilesDir(null);
+        if (target == null) { result.error = "almacenamiento privado no disponible"; return result; }
+        ArrayDeque<Node> pending = new ArrayDeque<>();
         Set<String> visited = new HashSet<>();
         try {
-            pending.add(DocumentsContract.getTreeDocumentId(tree));
-            while (!pending.isEmpty() && visited.size() < 5000) {
-                String id = pending.removeFirst();
-                if (!visited.add(id)) continue;
-                Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
+            pending.add(new Node(DocumentsContract.getTreeDocumentId(tree), ""));
+            while (!pending.isEmpty() && visited.size() < 10000) {
+                Node node = pending.removeFirst();
+                if (!visited.add(node.id)) continue;
+                Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, node.id);
                 try (Cursor cursor = getContentResolver().query(children,
                         new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                                DocumentsContract.Document.COLUMN_MIME_TYPE},
-                        null, null, null)) {
-                    if (cursor == null) continue;
+                                DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null)) {
+                    if (cursor == null) throw new IllegalStateException("el proveedor SAF no respondió");
                     while (cursor.moveToNext()) {
                         String childId = cursor.getString(0);
                         String name = cursor.getString(1);
                         String mime = cursor.getString(2);
-                        if (name != null) {
-                            String n = name.toLowerCase(Locale.ROOT);
-                            if (n.equals("default.xex")) scan.xex = true;
-                            if (n.contains("title update") || n.contains("titleupdate") || n.endsWith(".tu")) scan.update = true;
-                            boolean playable = n.endsWith(".mp4") || n.endsWith(".webm");
-                            boolean introLike = n.contains("intro") || n.contains("attract") || n.contains("cinema");
-                            if (playable && introLike && scan.introDocId == null) {
-                                scan.introDocId = childId;
-                                scan.introName = name;
-                            }
-                            if (n.endsWith(".xmo") || n.endsWith(".xmop")) scan.xmoSeen = true;
-                        }
+                        if (name == null || name.equals(".") || name.equals("..") || name.contains("/")) continue;
+                        String relative = node.relative.isEmpty() ? name : node.relative + File.separator + name;
+                        File out = new File(target, "game/" + relative);
+                        if (!out.getCanonicalPath().startsWith(new File(target, "game").getCanonicalPath() + File.separator))
+                            throw new SecurityException("ruta de archivo no válida");
                         if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                            pending.addLast(childId);
+                            if (!out.exists() && !out.mkdirs()) throw new IllegalStateException("no se pudo crear " + relative);
+                            pending.addLast(new Node(childId, relative));
+                        } else {
+                            File parent = out.getParentFile();
+                            if (parent != null && !parent.exists() && !parent.mkdirs())
+                                throw new IllegalStateException("no se pudo crear la carpeta " + relative);
+                            Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, childId);
+                            try (InputStream in = getContentResolver().openInputStream(doc);
+                                 FileOutputStream stream = new FileOutputStream(out)) {
+                                if (in == null) throw new IllegalStateException("archivo ilegible: " + relative);
+                                byte[] buffer = new byte[1024 * 256];
+                                int n;
+                                while ((n = in.read(buffer)) != -1) { stream.write(buffer, 0, n); result.bytes += n; }
+                            }
+                            result.files++;
+                            String lower = name.toLowerCase(Locale.ROOT);
+                            if (lower.equals("default.xex")) result.xex = true;
+                            if (lower.contains("title update") || lower.contains("titleupdate")
+                                    || lower.endsWith(".tu") || lower.endsWith(".titleupdate")) result.update = true;
+                            if (result.introDocId == null && (lower.endsWith(".mp4") || lower.endsWith(".webm"))
+                                    && (lower.contains("intro") || lower.contains("attract") || lower.contains("cinema"))) {
+                                result.introDocId = childId;
+                            }
                         }
                     }
                 }
             }
-        } catch (Exception ignored) { }
-        return scan;
+            if (!pending.isEmpty()) throw new IllegalStateException("la carpeta supera el límite de 10.000 elementos");
+            if (!result.xex) throw new IllegalStateException("no se encontró default.xex");
+            if (!result.update) throw new IllegalStateException("no se encontró el Title Update requerido");
+            result.success = true;
+            result.error = "";
+        } catch (Exception e) {
+            result.error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+        }
+        return result;
+    }
+
+    private void refreshPlayState() {
+        boolean imported = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("game_data_imported", false);
+        String game = NativeGate.gameStatus(getApplicationInfo().nativeLibraryDir);
+        boolean ready = imported && game != null && game.startsWith("ok|");
+        playButton.setEnabled(ready);
+        playButton.setText(ready ? "JUGAR PGR4" : "JUGAR • REQUIERE CÓDIGO DEL JUEGO");
+    }
+
+    private void startGameIfReady() {
+        refreshPlayState();
+        if (!playButton.isEnabled()) {
+            Toast.makeText(this, "Faltan los datos importados o libpgr4_recompiled.so. No se iniciará el runtime de prueba.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        startActivity(new Intent(this, Pgr4Activity.class));
     }
 }
