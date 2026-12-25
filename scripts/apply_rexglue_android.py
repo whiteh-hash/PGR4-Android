@@ -45,7 +45,6 @@ replace_once(
   DESCRIPTION "Xbox 360 Recompilation SDK"
 )
 set(PGR4_ADRENOTOOLS_ROOT "@PGR4_ADRENOTOOLS_ROOT@")
-add_subdirectory("${PGR4_ADRENOTOOLS_ROOT}" "${CMAKE_BINARY_DIR}/adrenotools")
 # Floor only. Bump MAJOR.MINOR for API changes. Patch is derived from git tags
 # in cmake/rex_version.cmake. See docs/RELEASING.md.""".replace("@PGR4_ADRENOTOOLS_ROOT@", adreno_root.as_posix()),
 )
@@ -566,6 +565,21 @@ replace_once(
     "if (UNIX AND NOT APPLE)\n  set(SDL_X11 ON)",
     "if (UNIX AND NOT APPLE AND NOT ANDROID)\n  set(SDL_X11 ON)",
 )
+
+# Register AdrenoTools from inside ReXGlue's thirdparty directory. The SDK's
+# host-allocator audit exempts only targets created beneath this directory;
+# adding this external project from the SDK root incorrectly audits its hooks.
+thirdparty_cmake = root / "thirdparty/CMakeLists.txt"
+thirdparty_text = thirdparty_cmake.read_text(encoding="utf-8")
+adreno_subdir = 'add_subdirectory("${PGR4_ADRENOTOOLS_ROOT}" "${CMAKE_BINARY_DIR}/adrenotools")'
+if adreno_subdir in thirdparty_text:
+    raise SystemExit("AdrenoTools is already registered in thirdparty/CMakeLists.txt")
+thirdparty_text += (
+    "\\n# PGR4 Android Vulkan driver loader and linker hooks.\\n"
+    + adreno_subdir
+    + "\\n"
+)
+thirdparty_cmake.write_text(thirdparty_text, encoding="utf-8")
 
 checks = {
     root / "CMakeLists.txt": 'set(REX_PLATFORM "android-arm64")',
