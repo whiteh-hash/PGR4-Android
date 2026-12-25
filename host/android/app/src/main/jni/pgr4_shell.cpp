@@ -303,12 +303,20 @@ static void LogRuntimeInventory()
 
 /* Exported by game/pgr4_android_bridge.cpp inside libpgr4_recompiled.so. */
 using GameEntryFn = int (*)(int, char**);
+using GameImageMarkerFn = int (*)();
 
 static void* ProbeGameCode()
 {
     void* game = dlopen("libpgr4_recompiled.so", RTLD_NOW | RTLD_LOCAL);
     if (game) {
-        Verdict("PGR4SMOKE: recompiled game code present (libpgr4_recompiled.so)");
+        const auto marker = reinterpret_cast<GameImageMarkerFn>(
+            dlsym(game, "pgr4_recompiled_has_game_image"));
+        if (!marker || marker() != 1) {
+            Verdict("PGR4SMOKE: bridge stub detected — no generated PGR4 image; refusing Gate B");
+            dlclose(game);
+            return nullptr;
+        }
+        Verdict("PGR4SMOKE: generated PGR4 game image present (libpgr4_recompiled.so)");
         /* Kept loaded; the entry below runs the title for the whole session. */
     } else {
         SDL_Log("game: libpgr4_recompiled.so absent (%s)", dlerror());
@@ -524,11 +532,15 @@ Java_dev_whiteh_pgr4_NativeGate_gameStatus(JNIEnv* env, jclass /*clazz*/, jstrin
     if (!game) {
         return env->NewStringUTF("absent|sin código de juego (se genera desde tu disco)");
     }
+    const auto marker = reinterpret_cast<int (*)()>(dlsym(game, "pgr4_recompiled_has_game_image"));
+    if (!marker || marker() != 1) {
+        return env->NewStringUTF("stub|bridge CI sin imagen PGR4 generada");
+    }
     void* entry = dlsym(game, "pgr4_recompiled_entry");
     if (!entry) {
-        return env->NewStringUTF("fail|lib presente sin pgr4_recompiled_entry");
+        return env->NewStringUTF("fail|imagen generada sin pgr4_recompiled_entry");
     }
-    return env->NewStringUTF("ok|Gate B listo (pgr4_recompiled_entry)");
+    return env->NewStringUTF("ok|imagen PGR4 generada y entry disponible");
 }
 
 int main(int argc, char* argv[])
