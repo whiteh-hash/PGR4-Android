@@ -48,7 +48,9 @@ if (PGR4_ANDROID_STUB_INIT)
 #ifndef REX_PHYSICAL_OFFSET_IN_CODE
 #error \"REX_PHYSICAL_OFFSET_IN_CODE comes from rex::base, link the target to rex::sdk\"
 #endif
-extern const rex::ppc::PPCImage kPPCImageConfig;
+// The real pch only declares this (the generated init.cpp defines it); the
+// stub both declares and defines it so the contract build links.
+inline const rex::ppc::PPCImage kPPCImageConfig{};
 ")
   file(WRITE "${_stub_dir}/pgr4_recompiled_init.h" "\
 // CI stub of the codegen init header contract (docs/CODEGEN.md). No game data.
