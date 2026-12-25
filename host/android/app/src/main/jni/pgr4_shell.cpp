@@ -463,6 +463,23 @@ static int FinishGateA(bool pass, const char* detail)
  * checks that mirror the shell's Gate A phases. Format: "<state>|<detail>". */
 
 extern "C" JNIEXPORT void JNICALL
+Java_dev_whiteh_pgr4_Pgr4Activity_nativeConfigureGpuDriver(
+    JNIEnv* env, jclass, jstring driver_dir, jstring driver_name, jstring native_lib_dir)
+{
+    auto set_from_java = [env](const char* key, jstring value) {
+        if (!value) { unsetenv(key); return; }
+        const char* text = env->GetStringUTFChars(value, nullptr);
+        if (text) {
+            if (*text) setenv(key, text, 1); else unsetenv(key);
+            env->ReleaseStringUTFChars(value, text);
+        }
+    };
+    set_from_java("PGR4_GPU_DRIVER_DIR", driver_dir);
+    set_from_java("PGR4_GPU_DRIVER_NAME", driver_name);
+    set_from_java("PGR4_NATIVE_LIB_DIR", native_lib_dir);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_dev_whiteh_pgr4_NativeGate_setLogPath(JNIEnv* env, jclass /*clazz*/, jstring path)
 {
     const char* utf = env->GetStringUTFChars(path, nullptr);
