@@ -86,3 +86,18 @@
 - arm64-v8a SoC with Vulkan 1.1 (Adreno 6xx+ class proven by the SRTT work)
 - Android 9 (API 28) or newer
 - Gamepad recommended for driving; touch overlay is planned for Gate C
+
+
+## Android intro and game-folder selection (0.4)
+
+- The launcher now opens through an original animated PGR4-themed intro screen
+  with CONTINUAR / OMITIR. It is a native animated presentation, not the
+  proprietary in-game movie; no PGR4 video or game assets are distributed.
+- IMPORTAR CARPETA DEL JUEGO uses Android's Storage Access Framework, persists
+  the selected tree permission, and scans it for default.xex and likely Title
+  Update files. The selected folder is not copied into the APK.
+- Important: XEX selection is not code generation. The current Gate B build
+  still needs the user's generated game C++ and libpgr4_recompiled.so as
+  described in CODEGEN.md. The button is labelled PRUEBA DEL RUNTIME so the
+  Gate A smoke test is not misrepresented as a playable game.
+- The PGR4 logo is included as a vector drawable and used by the intro.
