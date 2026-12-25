@@ -114,7 +114,8 @@ public final class Pgr4LauncherActivity extends Activity {
     /** Copies every selected file, retaining the source directory structure. */
     private ImportResult importTree(Uri tree) {
         ImportResult result = new ImportResult();
-        File external = getExternalFilesDir(null);\n        File target = external == null ? null : new File(external, "whiteh/pgr4-android");
+        File external = getExternalFilesDir(null);
+        File target = external == null ? null : new File(external, "whiteh/pgr4-android");
         if (target == null) { result.error = "almacenamiento privado no disponible"; return result; }
         ArrayDeque<Node> pending = new ArrayDeque<>();
         Set<String> visited = new HashSet<>();
