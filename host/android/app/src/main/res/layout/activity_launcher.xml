@@ -2,233 +2,81 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/launcher_bg"
+    android:background="#080B10"
     android:fillViewport="true">
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="match_parent"
+        android:gravity="center"
         android:orientation="vertical"
-        android:paddingLeft="28dp"
-        android:paddingRight="28dp"
-        android:paddingTop="22dp"
-        android:paddingBottom="22dp">
+        android:paddingStart="28dp"
+        android:paddingEnd="28dp"
+        android:paddingTop="24dp"
+        android:paddingBottom="24dp">
+
+        <ImageView
+            android:layout_width="104dp"
+            android:layout_height="104dp"
+            android:contentDescription="PGR4"
+            android:src="@drawable/pgr4_app_icon"
+            android:scaleType="fitCenter" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="PGR4 Recomp"
-            android:textColor="@color/launcher_text"
-            android:textSize="32sp"
+            android:layout_marginTop="14dp"
+            android:letterSpacing="0.12"
+            android:text="PROJECT GOTHAM RACING 4"
+            android:textColor="#FFFFFF"
+            android:textSize="22sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:text="Project Gotham Racing 4 · recompilación estática Xbox 360 → Android ARM64"
-            android:textColor="@color/launcher_text_dim"
-            android:textSize="12sp" />
+            android:layout_marginTop="6dp"
+            android:text="ANDROID EDITION"
+            android:textColor="#AAB3BE"
+            android:textSize="11sp"
+            android:letterSpacing="0.2" />
 
-        <!-- Estado del sistema -->
-        <LinearLayout
+        <View
+            android:layout_width="72dp"
+            android:layout_height="3dp"
+            android:layout_marginTop="22dp"
+            android:background="#C62832" />
+
+        <TextView
+            android:id="@+id/folderStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
-            android:background="@drawable/bg_card"
-            android:orientation="vertical"
-            android:padding="16dp">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="ESTADO DEL SISTEMA"
-                android:textColor="@color/launcher_accent"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:id="@+id/statusContainer"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="vertical" />
-        </LinearLayout>
-
-        <!-- Acciones -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnCheck"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_marginRight="8dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_button_secondary"
-                android:text="COMPROBAR SISTEMA"
-                android:textColor="@color/launcher_text"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <Button
-                android:id="@+id/btnStart"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_marginLeft="8dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_button_primary"
-                android:text="INICIAR"
-                android:textColor="@color/launcher_bg"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <!-- Juego -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:background="@drawable/bg_card"
-            android:orientation="vertical"
-            android:padding="16dp">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="JUEGO"
-                android:textColor="@color/launcher_accent"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <Button
-                android:id="@+id/btnImport"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="12dp"
-                android:background="@drawable/bg_button_primary"
-                android:text="IMPORTAR CARPETA DEL JUEGO"
-                android:textColor="@color/launcher_bg"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/folderHint"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="Selecciona la carpeta extraída de PGR4. Se buscará default.xex y el Title Update."
-                android:textColor="@color/launcher_text_dim"
-                android:textSize="12sp" />
-
-            <TextView
-                android:id="@+id/gameHint"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="El importador verifica los archivos de tu copia. La ejecución del título requiere además generar y empaquetar libpgr4_recompiled.so; consulta docs/CODEGEN.md."
-                android:textColor="@color/launcher_text_dim"
-                android:textSize="13sp" />
-        </LinearLayout>
-
-        <!-- Opciones -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:background="@drawable/bg_card"
-            android:orientation="vertical"
-            android:padding="16dp">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="OPCIONES"
-                android:textColor="@color/launcher_accent"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="Escala de resolución"
-                    android:textColor="@color/launcher_text"
-                    android:textSize="14sp" />
-
-                <Spinner
-                    android:id="@+id/spScale"
-                    android:layout_width="130dp"
-                    android:layout_height="wrap_content" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="Límite de FPS"
-                    android:textColor="@color/launcher_text"
-                    android:textSize="14sp" />
-
-                <Spinner
-                    android:id="@+id/spFps"
-                    android:layout_width="130dp"
-                    android:layout_height="wrap_content" />
-            </LinearLayout>
-
-            <Switch
-                android:id="@+id/swTextures"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="Texturas a media resolución"
-                android:textColor="@color/launcher_text"
-                android:textSize="14sp" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="Se aplican al arrancar el juego (Gate B/C); el estado del sistema es en vivo."
-                android:textColor="@color/launcher_text_dim"
-                android:textSize="11sp" />
-        </LinearLayout>
+            android:layout_marginTop="24dp"
+            android:gravity="center"
+            android:maxWidth="520dp"
+            android:text="Vincula la carpeta de tu copia de PGR4 para comprobar los archivos del juego."
+            android:textColor="#D8DEE6"
+            android:textSize="14sp"
+            android:lineSpacingExtra="4dp" />
 
         <Button
-            android:id="@+id/btnLog"
+            android:id="@+id/btnImport"
             android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:layout_marginTop="14dp"
-            android:background="@drawable/bg_button_secondary"
-            android:text="VER REGISTRO DE LA ÚLTIMA EJECUCIÓN"
-            android:textColor="@color/launcher_text"
-            android:textSize="12sp"
+            android:layout_height="54dp"
+            android:layout_marginTop="26dp"
+            android:backgroundTint="#C62832"
+            android:text="IMPORTAR JUEGO"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/tvVersion"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="center_horizontal"
-            android:layout_marginTop="10dp"
-            android:textColor="@color/launcher_text_dim"
-            android:textSize="11sp" />
+            android:layout_marginTop="18dp"
+            android:text="PGR4  •  ARM64"
+            android:textColor="#697481"
+            android:textSize="10sp"
+            android:letterSpacing="0.16" />
     </LinearLayout>
 </ScrollView>
