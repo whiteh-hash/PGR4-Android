@@ -74,7 +74,10 @@ NDK="$ANDROID_HOME/ndk/29.0.14206865" \
 cd host/android && ./gradlew assembleDebug --no-daemon
 ```
 
-Install the APK, launch **PGR4 Recomp**, and check the Gate A verdict:
+Install the APK and launch **PGR4 Recomp**. The Gate A verdict is on screen,
+no PC needed: animated color bars while the probes run, then solid
+**green = PASS** / **red = FAIL**, plus a toast; tap the screen to close.
+The full trace is still in logcat:
 
 ```sh
 adb logcat -s PGR4SMOKE SDL

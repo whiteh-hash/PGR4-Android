@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="1"
-    android:versionName="0.1-gatea"
+    android:versionCode="2"
+    android:versionName="0.2-gatea"
     android:installLocation="auto">
 
     <!-- The shell drives the Xenos Vulkan provider; Vulkan 1.1 is the

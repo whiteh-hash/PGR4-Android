@@ -6,6 +6,12 @@
  * the recompiled game will need, and probe whether recompiled game code
  * (libpgr4_recompiled.so) has been provisioned yet.
  *
+ * On-device visibility: the smoke no longer hides in logcat. A toast is shown
+ * at start and at the verdict, and the gate finishes with a rendered screen —
+ * animated color bars while the probes run, then solid GREEN = PASS or
+ * RED = FAIL until the user taps. adb logcat still carries the full trace:
+ *   adb logcat -s PGR4SMOKE SDL
+ *
  * Gate B: when recompiled game code is present and exports
  * pgr4_recompiled_entry, the shell hands the session over to the title app
  * (rex::app::TitleApp inside libpgr4_recompiled.so) instead of running the
@@ -13,22 +19,23 @@
  * frame loop from there, and the shell process exits with the title's exit
  * code.
  *
- * All results go to logcat:  adb logcat -s PGR4SMOKE SDL
- *
  * No proprietary game content is used, read, or referenced here. The shell
  * never ships game data; users provide their own disc dump locally.
  */
 
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_system.h>
 #include <SDL3/SDL_vulkan.h>
 
 #include <android/log.h>
+#include <jni.h>
 
 /* VK_USE_PLATFORM_ANDROID_KHR is defined on the toolchain command line for
  * Android targets, which pulls vkCreateAndroidSurfaceKHR into vulkan.h. */
 #include <vulkan/vulkan.h>
 
+#include <cmath>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <stdlib.h>
@@ -48,6 +55,69 @@ static void Verdict(const char* line)
 static bool g_providers_listed = false;
 static bool g_surface_created = false;
 static bool g_required_runtime_loaded = false;
+static bool g_sdl_ready = false;
+
+/* ---- On-screen feedback (toast via the activity, JNI) ---- */
+
+/* Pgr4Activity.showResultToast(String) posts a Toast on the UI thread. A
+ * toast is drawn by the system and survives process exit, so even an early
+ * FAIL that quits the process is visible without adb. */
+static void ShowToast(const char* text)
+{
+    JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    jobject activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    if (!env || !activity) {
+        SDL_Log("toast skipped (no JNI env/activity): %s", text);
+        return;
+    }
+    jclass cls = env->GetObjectClass(activity);
+    if (!cls) {
+        env->ExceptionClear();
+        return;
+    }
+    const jmethodID mid = env->GetMethodID(cls, "showResultToast", "(Ljava/lang/String;)V");
+    if (!mid) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(cls);
+        return;
+    }
+    const jstring str = env->NewStringUTF(text);
+    if (str) {
+        env->CallVoidMethod(activity, mid, str);
+        env->DeleteLocalRef(str);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    env->DeleteLocalRef(cls);
+}
+
+/* Human-readable, on-phone verdict detail for a failed phase. */
+static void FailToast(const char* detail)
+{
+    char toast[160];
+    std::snprintf(toast, sizeof(toast),
+                  "Gate A: FAIL (rojo) — %s. Toca para cerrar.", detail);
+    ShowToast(toast);
+}
+
+static std::string FailDetail()
+{
+    std::string detail;
+    if (!g_providers_listed) {
+        detail += "proveedores SDL ";
+    }
+    if (!g_required_runtime_loaded) {
+        detail += "runtime ReXGlue ";
+    }
+    if (!g_surface_created) {
+        detail += "superficie Vulkan ";
+    }
+    if (detail.empty()) {
+        detail = "incompleto";
+    }
+    return detail;
+}
 
 /* ---- Phase 1 helpers: provider inventory (proven SRTT host code) ---- */
 
@@ -277,20 +347,151 @@ static int RunGateBBoot(void* game_lib, const char* pref_path)
     return exit_code == 0 ? 0 : 1;
 }
 
+/* ---- Gate A verdict screen ---- */
+
+static bool UserWantsClose()
+{
+    bool wants_close = false;
+    SDL_Event event;
+    while (SDL_PollEvent(&event)) {
+        switch (event.type) {
+            case SDL_EVENT_QUIT:
+            case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+            case SDL_EVENT_KEY_DOWN:
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            case SDL_EVENT_FINGER_DOWN:
+                wants_close = true;
+                break;
+            default:
+                break;
+        }
+    }
+    return wants_close;
+}
+
+static void HsvToRgb(float h, float s, float v, Uint8* out_r, Uint8* out_g, Uint8* out_b)
+{
+    const float c = v * s;
+    const float hp = h / 60.0f;
+    const float x = c * (1.0f - std::fabs(std::fmod(hp, 2.0f) - 1.0f));
+    float r = 0.0f;
+    float g = 0.0f;
+    float b = 0.0f;
+    if (hp < 1.0f) { r = c; g = x; }
+    else if (hp < 2.0f) { r = x; g = c; }
+    else if (hp < 3.0f) { g = c; b = x; }
+    else if (hp < 4.0f) { g = x; b = c; }
+    else if (hp < 5.0f) { r = x; b = c; }
+    else { r = c; b = x; }
+    const float m = v - c;
+    *out_r = static_cast<Uint8>((r + m) * 255.0f + 0.5f);
+    *out_g = static_cast<Uint8>((g + m) * 255.0f + 0.5f);
+    *out_b = static_cast<Uint8>((b + m) * 255.0f + 0.5f);
+}
+
+/* Animated color bars: visible proof the host composites frames on screen
+ * while the probes run. Best effort — a renderer failure only falls back to
+ * logcat, never changes the verdict. */
+static void ShowVerdictWindow(bool pass)
+{
+    SDL_Window* window = SDL_CreateWindow("PGR4 Gate A", 1280, 720,
+                                          SDL_WINDOW_FULLSCREEN | SDL_WINDOW_RESIZABLE);
+    if (!window) {
+        SDL_Log("verdict window error: %s", SDL_GetError());
+        return;
+    }
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, nullptr);
+    if (!renderer) {
+        SDL_Log("verdict renderer error: %s", SDL_GetError());
+        SDL_DestroyWindow(window);
+        return;
+    }
+
+    bool quit = false;
+    const Uint64 anim_start = SDL_GetTicks();
+    const Uint64 anim_end = anim_start + 3500;
+    /* A 1.5 s grace: a stray launch tap must not dismiss the animation. */
+    const Uint64 grace_end = anim_start + 1500;
+    while (!quit && SDL_GetTicks() < anim_end) {
+        if (UserWantsClose() && SDL_GetTicks() >= grace_end) {
+            quit = true;
+        }
+        int w = 0;
+        int h = 0;
+        SDL_GetWindowSizeInPixels(window, &w, &h);
+        if (w <= 0 || h <= 0) {
+            w = 1280;
+            h = 720;
+        }
+        const int bar_count = 8;
+        const float bar_w = static_cast<float>(w) / static_cast<float>(bar_count);
+        for (int i = 0; i < bar_count; ++i) {
+            float hue = std::fmod(static_cast<float>(i) * 45.0f +
+                static_cast<float>(SDL_GetTicks() % 2000) * 0.18f, 360.0f);
+            Uint8 r = 0;
+            Uint8 g = 0;
+            Uint8 b = 0;
+            HsvToRgb(hue, 0.85f, 1.0f, &r, &g, &b);
+            SDL_SetRenderDrawColor(renderer, r, g, b, 0xFF);
+            const SDL_FRect bar{i * bar_w, 0.0f, bar_w, static_cast<float>(h)};
+            SDL_RenderFillRect(renderer, &bar);
+        }
+        SDL_RenderPresent(renderer);
+        SDL_Delay(16);
+    }
+
+    /* Verdict color stays on screen until the user taps or a timeout ends the
+     * session: green = PASS, red = FAIL. */
+    SDL_SetRenderDrawColor(renderer,
+                           pass ? 0x10 : 0xC8,
+                           pass ? 0xC8 : 0x14,
+                           pass ? 0x10 : 0x18,
+                           0xFF);
+    SDL_RenderClear(renderer);
+    SDL_RenderPresent(renderer);
+
+    const Uint64 deadline = SDL_GetTicks() + 120000;
+    while (!quit && SDL_GetTicks() < deadline) {
+        quit = UserWantsClose();
+        SDL_Delay(16);
+    }
+
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+}
+
+/* Gate A verdict: toast + on-screen color, then exit code. Call with the SDL
+ * state appropriate to how far the boot got (g_sdl_ready gates the window). */
+static int FinishGateA(bool pass, const char* detail)
+{
+    if (pass) {
+        ShowToast("Gate A: PASS (verde) — SDL, Vulkan y runtime OK. Toca para cerrar.");
+    } else {
+        FailToast(detail);
+    }
+    if (g_sdl_ready) {
+        ShowVerdictWindow(pass);
+    }
+    return pass ? 0 : 1;
+}
+
 int main(int argc, char* argv[])
 {
     (void)argc;
     (void)argv;
 
     Verdict("PGR4SMOKE: starting PGR4 Android shell (no game data)");
+    ShowToast("PGR4 Gate A: iniciando...");
 
     /* ---- Phase 1: SDL providers ---- */
     const SDL_InitFlags init_flags = SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD;
     if (!SDL_Init(init_flags)) {
         Verdict("PGR4SMOKE: FAIL SDL_Init");
         SDL_Log("SDL_Init error: %s", SDL_GetError());
-        return 1;
+        /* No window possible without SDL; the toast survives the exit. */
+        return FinishGateA(false, "SDL_Init");
     }
+    g_sdl_ready = true;
     SDL_Log("SDL %d.%d.%d initialized (video+audio+gamepad)",
             SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
             SDL_VERSIONNUM_MINOR(SDL_GetVersion()),
@@ -309,6 +510,7 @@ int main(int argc, char* argv[])
     /* ---- Phase 3: recompiled game code + Gate B handover ---- */
     void* game_lib = ProbeGameCode();
     if (game_lib) {
+        ShowToast("PGR4: game code present — booting title (Gate B)...");
         const int gate_b_exit = RunGateBBoot(game_lib, pref_path);
         if (pref_path) {
             SDL_free(pref_path);
@@ -330,8 +532,7 @@ int main(int argc, char* argv[])
     if (!window) {
         Verdict("PGR4SMOKE: FAIL SDL_CreateWindow(VULKAN)");
         SDL_Log("SDL_CreateWindow error: %s", SDL_GetError());
-        SDL_Quit();
-        return 1;
+        return FinishGateA(false, "SDL_CreateWindow(VULKAN)");
     }
 
     Uint32 extension_count = 0;
@@ -340,8 +541,7 @@ int main(int argc, char* argv[])
         Verdict("PGR4SMOKE: FAIL SDL_Vulkan_GetInstanceExtensions");
         SDL_Log("error: %s", SDL_GetError());
         SDL_DestroyWindow(window);
-        SDL_Quit();
-        return 1;
+        return FinishGateA(false, "SDL_Vulkan_GetInstanceExtensions");
     }
     SDL_Log("vulkan instance extensions requested by SDL:");
     for (Uint32 i = 0; i < extension_count; ++i) {
@@ -354,8 +554,7 @@ int main(int argc, char* argv[])
     if (!loader) {
         Verdict("PGR4SMOKE: FAIL dlopen(libvulkan.so)");
         SDL_DestroyWindow(window);
-        SDL_Quit();
-        return 1;
+        return FinishGateA(false, "dlopen(libvulkan.so)");
     }
     const auto vk_create_instance = reinterpret_cast<PFN_vkCreateInstance>(
         dlsym(loader, "vkCreateInstance"));
@@ -368,8 +567,7 @@ int main(int argc, char* argv[])
     if (!vk_create_instance || !vk_get_proc) {
         Verdict("PGR4SMOKE: FAIL vulkan loader symbols");
         SDL_DestroyWindow(window);
-        SDL_Quit();
-        return 1;
+        return FinishGateA(false, "vkCreateInstance/vkGetInstanceProcAddr");
     }
 
     VkApplicationInfo app_info{};
@@ -388,8 +586,7 @@ int main(int argc, char* argv[])
         Verdict("PGR4SMOKE: FAIL vkCreateInstance");
         SDL_Log("vkCreateInstance result: %d", static_cast<int>(result));
         SDL_DestroyWindow(window);
-        SDL_Quit();
-        return 1;
+        return FinishGateA(false, "vkCreateInstance");
     }
     LogVulkanDevices(instance, vk_enumerate_devices, vk_device_props);
 
@@ -403,26 +600,13 @@ int main(int argc, char* argv[])
             vk_destroy_instance(instance, nullptr);
         }
         SDL_DestroyWindow(window);
-        SDL_Quit();
-        return 1;
+        return FinishGateA(false, "SDL_Vulkan_CreateSurface");
     }
     g_surface_created = true;
     Verdict("PGR4SMOKE: PASS Vulkan Android surface created");
 
-    /* ---- Phase 5: pump events briefly, then shut down cleanly ---- */
-    const Uint64 deadline = SDL_GetTicks() + 30000; /* self-terminating smoke run */
-    bool quit_requested = false;
-    while (!quit_requested && SDL_GetTicks() < deadline) {
-        SDL_Event event;
-        while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_EVENT_QUIT ||
-                event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
-                quit_requested = true;
-            }
-        }
-        SDL_Delay(16);
-    }
-
+    /* Vulkan smoke done: tear the Vulkan state down; the verdict window (a
+     * separate, non-Vulkan window) takes over the screen. */
     const auto vk_destroy_surface = reinterpret_cast<PFN_vkDestroySurfaceKHR>(
         vk_get_proc(instance, "vkDestroySurfaceKHR"));
     if (vk_destroy_surface) {
@@ -435,12 +619,15 @@ int main(int argc, char* argv[])
     }
     dlclose(loader);
     SDL_DestroyWindow(window);
-    SDL_Quit();
 
-    if (g_providers_listed && g_surface_created && g_required_runtime_loaded) {
+    /* ---- Phase 5: verdict on screen, then clean shutdown ---- */
+    const bool pass = g_providers_listed && g_surface_created && g_required_runtime_loaded;
+    if (pass) {
         Verdict("PGR4SMOKE: PASS clean shutdown after full Gate A");
-        return 0;
+    } else {
+        Verdict("PGR4SMOKE: FAIL incomplete Gate A run");
     }
-    Verdict("PGR4SMOKE: FAIL incomplete Gate A run");
-    return 1;
+    const int exit_code = FinishGateA(pass, pass ? "SDL+Vulkan+runtime OK" : FailDetail().c_str());
+    SDL_Quit();
+    return exit_code;
 }

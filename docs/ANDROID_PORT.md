@@ -48,8 +48,11 @@
 ## Gates
 
 - **Gate A** — toolchain + shell. CI builds the runtime, compiles
-  `pgr4_shell` against it and packages the APK. On device,
-  `adb logcat -s PGR4SMOKE` must end with
+  `pgr4_shell` against it and packages the APK. On device the verdict is
+  visible without a PC: the shell shows an animated color-bar screen while
+  the probes run, then a solid **green** (PASS) or **red** (FAIL) screen,
+  plus a toast with the verdict; tap the screen to close (120 s auto-close).
+  Full trace still in logcat: `adb logcat -s PGR4SMOKE` must end with
   `PGR4SMOKE: PASS clean shutdown after full Gate A`.
 - **Gate B** — game boot. You generate the code locally from your own PGR4
   disc dump + Title Update #2 (docs/CODEGEN.md), build
