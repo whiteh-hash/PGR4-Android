@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -22,6 +25,9 @@ import java.io.BufferedReader;
 import java.io.FileReader;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.ArrayDeque;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * PGR4 Recomp launcher — the app opens here.
@@ -39,6 +45,8 @@ public class Pgr4LauncherActivity extends Activity {
     private LinearLayout statusContainer;
     private TextView gameHint;
     private TextView tvVersion;
+    private TextView folderHint;
+    private static final int PICK_GAME_FOLDER = 4104;
     private volatile boolean checking = false;
 
     @Override
@@ -49,6 +57,16 @@ public class Pgr4LauncherActivity extends Activity {
         statusContainer = findViewById(R.id.statusContainer);
         gameHint = findViewById(R.id.gameHint);
         tvVersion = findViewById(R.id.tvVersion);
+        folderHint = findViewById(R.id.folderHint);
+        final Button btnImport = findViewById(R.id.btnImport);
+        btnImport.setOnClickListener(v -> {
+            Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(pick, PICK_GAME_FOLDER);
+        });
+        String savedTree = getPreferences(MODE_PRIVATE).getString("game_tree_uri", null);
+        if (savedTree != null) folderHint.setText("Carpeta guardada: " + Uri.parse(savedTree).getLastPathSegment()
+                + "\\nVuelve a seleccionarla para verificar sus archivos.");
         final Button btnCheck = findViewById(R.id.btnCheck);
         final Button btnStart = findViewById(R.id.btnStart);
         final Button btnLog = findViewById(R.id.btnLog);
@@ -112,6 +130,62 @@ public class Pgr4LauncherActivity extends Activity {
             public void onNothingSelected(android.widget.AdapterView<?> parent) {
             }
         });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != PICK_GAME_FOLDER || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri tree = data.getData();
+        final int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        try { getContentResolver().takePersistableUriPermission(tree, flags); } catch (Exception ignored) {}
+        getPreferences(MODE_PRIVATE).edit().putString("game_tree_uri", tree.toString()).apply();
+        folderHint.setText("Revisando carpeta seleccionada...");
+        new Thread(() -> {
+            boolean xex = containsFileNamed(tree, "default.xex");
+            boolean update = containsTitleUpdate(tree);
+            runOnUiThread(() -> folderHint.setText(
+                    "Carpeta: " + tree.getLastPathSegment() + "\\n"
+                    + (xex ? "✓ default.xex encontrado" : "✕ No se encontró default.xex") + "\\n"
+                    + (update ? "✓ Posible Title Update encontrado" : "⚠ No se detectó Title Update") + "\\n"
+                    + "La selección queda guardada. Esta versión aún requiere generar libpgr4_recompiled.so: elegir un XEX no lo recompila automáticamente."));
+        }).start();
+    }
+
+    private boolean containsFileNamed(Uri tree, String expected) {
+        return scanTree(tree, expected, false);
+    }
+    private boolean containsTitleUpdate(Uri tree) {
+        return scanTree(tree, "", true);
+    }
+    private boolean scanTree(Uri tree, String expected, boolean updateSearch) {
+        ArrayDeque<String> pending = new ArrayDeque<>();
+        Set<String> seen = new HashSet<>();
+        try {
+            pending.add(DocumentsContract.getTreeDocumentId(tree));
+            while (!pending.isEmpty() && seen.size() < 5000) {
+                String id = pending.removeFirst();
+                if (!seen.add(id)) continue;
+                Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
+                try (Cursor c = getContentResolver().query(children,
+                        new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                                DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null)) {
+                    if (c == null) continue;
+                    while (c.moveToNext()) {
+                        String childId = c.getString(0);
+                        String name = c.getString(1);
+                        String mime = c.getString(2);
+                        if (name != null && ((!updateSearch && expected.equalsIgnoreCase(name))
+                                || (updateSearch && (name.toLowerCase().contains("title update")
+                                || name.toLowerCase().contains("titleupdate")
+                                || name.toLowerCase().endsWith(".tu"))))) return true;
+                        if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) pending.addLast(childId);
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
     }
 
     /* ---- system status ---- */
