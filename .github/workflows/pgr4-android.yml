@@ -51,7 +51,10 @@ jobs:
           git clone --depth 1 --shallow-submodules --branch v0.13.1 --recurse-submodules \
             https://github.com/rexglue/rexglue-sdk.git .work/rexglue-sdk
           git -C .work/rexglue-sdk submodule status --recursive
-          python3 scripts/apply_rexglue_android.py .work/rexglue-sdk
+          git clone --depth 1 --shallow-submodules --recurse-submodules \
+            https://github.com/bylaws/libadrenotools.git .work/libadrenotools
+          git -C .work/libadrenotools submodule status --recursive
+          python3 scripts/apply_rexglue_android.py .work/rexglue-sdk .work/libadrenotools
 
       - name: Configure Android runtime
         run: |
@@ -71,12 +74,26 @@ jobs:
       - name: Build Android runtime libraries
         run: cmake --build .work/build-android --parallel 2
 
+      - name: Stage AdrenoTools linker hooks
+        run: |
+          OUT=.work/rexglue-sdk/out/android-arm64
+          mkdir -p "$OUT"
+          for name in libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so libhook_impl.so; do
+            found="$(find .work/build-android -type f -name "$name" -print -quit)"
+            test -n "$found"
+            install -m 0644 "$found" "$OUT/$name"
+          done
+          ls -l "$OUT"/lib*hook.so
+
       - name: Verify ARM64 runtime outputs
         run: |
           test -d .work/rexglue-sdk/out/android-arm64
           find .work/rexglue-sdk/out/android-arm64 -type f \( -name "*.so" -o -name "*.a" \) -print
           test "$(find .work/rexglue-sdk/out/android-arm64 -type f -name "*.so" | wc -l)" -gt 0
           test "$(find .work/rexglue-sdk/out/android-arm64 -type f -name 'librex*.so' | wc -l)" -ge 8
+          for name in libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so libhook_impl.so; do
+            test -f ".work/rexglue-sdk/out/android-arm64/$name"
+          done
 
       - name: Install runtime (CMake package export for find_package consumers)
         run: cmake --install .work/build-android --prefix .work/rexglue-install
@@ -152,6 +169,9 @@ jobs:
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libSDL3.so"
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libpgr4_shell.so"
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libc++_shared.so"
+          for name in libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so libhook_impl.so; do
+            unzip -l "$APK" | grep -q "lib/arm64-v8a/$name"
+          done
           REXLIBS=$(unzip -l "$APK" | grep -c "lib/arm64-v8a/librex.*\.so")
           echo "ReXGlue runtime libraries in APK: $REXLIBS"
           test "$REXLIBS" -ge 8
