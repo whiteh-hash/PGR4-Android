@@ -109,7 +109,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="Sin datos del juego todavía. Genera el código con tu copia de PGR4 + Title Update #2 (docs/CODEGEN.md); cuando stages libpgr4_recompiled.so, INICIAR arranca el título."
+                android:text="El importador verifica los archivos de tu copia. La ejecución del título requiere además generar y empaquetar libpgr4_recompiled.so; consulta docs/CODEGEN.md."
                 android:textColor="@color/launcher_text_dim"
                 android:textSize="13sp" />
         </LinearLayout>
