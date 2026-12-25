@@ -47,11 +47,14 @@ game/gw/                               optional Geometry Wars tree
 cmake --install .work/build-android --prefix .work/rexglue-install
 
 # 2. build the title shared library on the SDK find_package contract
+#    (FIND_ROOT_PATH_MODE_PACKAGE=BOTH lets the NDK toolchain see the
+#    installed package: the toolchain defaults it to ONLY, which hides it)
 cmake -S game -B game/build-android -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/29.0.14206865/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=28 -DANDROID_STL=c++_shared \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_PREFIX_PATH="$PWD/.work/rexglue-install"
+  -DCMAKE_PREFIX_PATH="$PWD/.work/rexglue-install" \
+  -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH
 cmake --build game/build-android --target pgr4_recompiled
 # -> game/build-android/libpgr4_recompiled.so (exports pgr4_recompiled_entry)
 

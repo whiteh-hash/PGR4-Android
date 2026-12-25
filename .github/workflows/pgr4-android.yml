@@ -203,6 +203,7 @@ jobs:
             -DANDROID_STL=c++_shared \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/artifact" \
+            -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
             -Drxglue_DIR="$PWD/$CFG_DIR" \
             -DPGR4_ANDROID_STUB_INIT=ON
 

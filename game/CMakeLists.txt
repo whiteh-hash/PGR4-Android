@@ -16,7 +16,8 @@
 #     -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/29.0.14206865/build/cmake/android.toolchain.cmake" \
 #     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=28 -DANDROID_STL=c++_shared \
 #     -DCMAKE_BUILD_TYPE=Release \
-#     -DCMAKE_PREFIX_PATH="$PWD/.work/rexglue-install"
+#     -DCMAKE_PREFIX_PATH="$PWD/.work/rexglue-install" \
+#     -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH
 #   cmake --build game/build-android --target pgr4_recompiled
 #
 # CI contract build (no game data): -DPGR4_ANDROID_STUB_INIT=ON compiles the
