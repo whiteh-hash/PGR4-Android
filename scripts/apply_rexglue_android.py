@@ -575,9 +575,9 @@ adreno_subdir = 'add_subdirectory("${PGR4_ADRENOTOOLS_ROOT}" "${CMAKE_BINARY_DIR
 if adreno_subdir in thirdparty_text:
     raise SystemExit("AdrenoTools is already registered in thirdparty/CMakeLists.txt")
 thirdparty_text += (
-    "\\n# PGR4 Android Vulkan driver loader and linker hooks.\\n"
+    "\n# PGR4 Android Vulkan driver loader and linker hooks.\n"
     + adreno_subdir
-    + "\\n"
+    + "\n"
 )
 thirdparty_cmake.write_text(thirdparty_text, encoding="utf-8")
 
