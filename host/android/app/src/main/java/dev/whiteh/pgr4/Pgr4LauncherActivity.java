@@ -128,7 +128,21 @@ public final class Pgr4LauncherActivity extends Activity {
                 status.append(result.xex ? "✓ default.xex detectado\n" : "✕ default.xex no encontrado\n");
                 status.append(result.update ? "✓ Title Update detectado\n" : "✕ Title Update no detectado\n");
                 status.append("Archivos copiados: ").append(result.files).append("\n");
-                status.append("Tamaño: ").append(result.bytes / (1024L * 1024L)).append(" MB\n\n");
+                status.append("Tamaño: ").append(result.bytes / (1024L * 1024L)).append(" MB\n");
+                if (result.xexTitleId != null) {
+                    status.append("XEX: Title ID ").append(result.xexTitleId)
+                            .append(", versión ").append(result.xexVersion)
+                            .append(" (base ").append(result.xexBaseVersion).append(")")
+                            .append(result.xexPatched
+                                    ? " — Title Update aplicado\n"
+                                    : " — XEX base sin parchear: el módulo del juego se genera desde el XEX con TU aplicado (docs/CODEGEN.md)\n");
+                } else if (result.xexError != null) {
+                    status.append("XEX: ").append(result.xexError).append("\n");
+                }
+                if (result.tuName != null) {
+                    status.append("Title Update: ").append(result.tuName)
+                            .append(result.tuStfs ? " (paquete STFS firmado por Microsoft)\n" : "\n");
+                }
                 status.append("El código recompilado del juego también debe estar instalado para habilitar JUGAR.");
                 folderStatus.setText(status.toString());
                 refreshPlayState();
@@ -142,6 +156,11 @@ public final class Pgr4LauncherActivity extends Activity {
         long bytes;
         String error = "error de lectura";
         String introDocId;
+        String xexRelative;
+        String xexTitleId, xexVersion, xexBaseVersion, xexError;
+        boolean xexPatched;
+        String tuName;
+        boolean tuStfs;
     }
     private static final class Node {
         final String id, relative;
@@ -172,6 +191,7 @@ public final class Pgr4LauncherActivity extends Activity {
                         String name = cursor.getString(1);
                         String mime = cursor.getString(2);
                         if (name == null || name.equals(".") || name.equals("..") || name.contains("/")) continue;
+                        String lower = name.toLowerCase(Locale.ROOT);
                         String relative = node.relative.isEmpty() ? name : node.relative + File.separator + name;
                         File out = new File(target, relative);
                         if (!out.getCanonicalPath().startsWith(target.getCanonicalPath() + File.separator))
@@ -187,13 +207,25 @@ public final class Pgr4LauncherActivity extends Activity {
                             try (InputStream in = getContentResolver().openInputStream(doc);
                                  FileOutputStream stream = new FileOutputStream(out)) {
                                 if (in == null) throw new IllegalStateException("archivo ilegible: " + relative);
+                                byte[] head = new byte[4];
+                                int headN = in.read(head);
+                                if (headN == 4) {
+                                    stream.write(head, 0, 4);
+                                    result.bytes += 4;
+                                }
+                                if (lower.startsWith("tu_")) {
+                                    result.tuName = name;
+                                    result.tuStfs = XexValidator.looksLikeStfsPackage(head, headN);
+                                }
                                 byte[] buffer = new byte[1024 * 256];
                                 int n;
                                 while ((n = in.read(buffer)) != -1) { stream.write(buffer, 0, n); result.bytes += n; }
                             }
                             result.files++;
-                            String lower = name.toLowerCase(Locale.ROOT);
-                            if (lower.equals("default.xex")) result.xex = true;
+                            if (lower.equals("default.xex")) {
+                                result.xex = true;
+                                result.xexRelative = relative;
+                            }
                             if (lower.contains("title update") || lower.contains("titleupdate")
                                     || lower.endsWith(".tu") || lower.endsWith(".titleupdate")) result.update = true;
                             if (result.introDocId == null && (lower.endsWith(".mp4") || lower.endsWith(".webm"))
@@ -207,6 +239,17 @@ public final class Pgr4LauncherActivity extends Activity {
             if (!pending.isEmpty()) throw new IllegalStateException("la carpeta supera el límite de 10.000 elementos");
             if (!result.xex) throw new IllegalStateException("no se encontró default.xex");
             if (!result.update) throw new IllegalStateException("no se encontró el Title Update requerido");
+            if (result.xexRelative != null) {
+                XexValidator.Info xex = XexValidator.parse(new File(target, result.xexRelative));
+                if (xex.ok) {
+                    result.xexTitleId = xex.titleId;
+                    result.xexVersion = xex.version;
+                    result.xexBaseVersion = xex.baseVersion;
+                    result.xexPatched = xex.patched;
+                } else {
+                    result.xexError = xex.error;
+                }
+            }
             result.success = true;
             result.error = "";
         } catch (Exception e) {

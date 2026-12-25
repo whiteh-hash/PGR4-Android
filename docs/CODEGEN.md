@@ -15,6 +15,38 @@ runs entirely on your machine. Never redistribute the output.
 3. Optional: DLC packages (STFS) — the PC build reads them from the game
    folder's `Content\` directory.
 
+## Automated preparation (tools/prepare_game.py)
+
+`tools/prepare_game.py` runs the pipeline's validation and glue on your PC
+(no console, no emulator):
+
+1. Parses the base `default.xex` with the same XEX2 layout the SDK uses
+   (`include/rex/kernel/types/xex.h`): optional header table, Execution Info
+   block, title id and version fields.
+2. Locates the Title Update package, decodes the title id encoded in its
+   name (Xbox 360 base-32: `TU_16L61VP_...` decodes to `4D5307F9`) and
+   cross-checks it against the XEX. The canonical package required by the
+   upstream recompilation is `TU_16L61VP_0000004000000.00000000000G1`
+   (Title Update #2, per upstream DLC&TU.md) — your dump's own copy is
+   enough, no other ISO is needed.
+3. Verifies the patched XEX (`<dump>/TitleUpdate/default.xex` from the
+   upstream pgr4_launcher flow, or pass `--patched-xex`): the title id must
+   match and the applied version must exceed the base version.
+4. Rewrites the codegen manifest for this tree from the upstream reference
+   (`tools/pgr4_manifest_upstream.reference.toml`), dropping the D3D midasm
+   include — on Android the Xenos command stream is rendered by the SDK's
+   Vulkan provider, not a native D3D12 renderer.
+
+```sh
+python3 tools/test_prepare_game.py          # parser unit tests (synthetic headers)
+python3 tools/prepare_game.py --game-root /path/to/PGR4-Files \
+    [--patched-xex /path/to/TitleUpdate/default.xex] \
+    [--sdk-bin /path/to/host/build/bin]     # optional: run codegen now
+```
+
+It never fabricates inputs: a missing TU or a mismatch fails with an explicit
+error and the exit code is non-zero.
+
 ## One-time codegen (host PC or Linux box)
 
 The generated C++ is host-independent; only the final native build is

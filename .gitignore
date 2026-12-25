@@ -27,3 +27,9 @@ game/build*/
 .idea/
 .vscode/
 *.iml
+
+# The user's codegen manifest and local builds stay local, never committed
+game/pgr4_recompiled_manifest.toml
+game/build-android/
+game/gw/
+tools/__pycache__/

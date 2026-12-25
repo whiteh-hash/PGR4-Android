@@ -10,8 +10,8 @@ android {
         applicationId "dev.whiteh.pgr4"
         minSdk 28           // ReXGlue Android runtime targets API 28 (Bionic iconv)
         targetSdk 35
-        versionCode 6
-        versionName "0.6-hud"
+        versionCode 7
+        versionName "0.7-gateb-prep"
     }
 
     // Native libraries are prebuilt by build_libshell.sh into

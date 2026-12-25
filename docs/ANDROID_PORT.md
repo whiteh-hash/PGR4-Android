@@ -134,3 +134,48 @@
   root (default.xex + Title Update required), reports copied files/bytes, and
   gates the JUGAR button on both the imported data and the presence of
   `libpgr4_recompiled.so` (`NativeGate.gameStatus`).
+
+
+## Gate B audit (0.7-gateb-prep): real state and pending limitations
+
+Proven by CI today:
+
+- The ReXGlue Android runtime builds for arm64-v8a (14 librex*.so modules)
+  and the APK packages it with SDL3, the shell and the AdrenoTools driver
+  hooks. The contract job links the real SDK against game/ and verifies the
+  `pgr4_recompiled_entry` export contract.
+
+What CI cannot produce (by design, without hiding it):
+
+- `libpgr4_recompiled.so` does not exist in the repo. Static recompilation
+  consumes the user's own PGR4 dump; nothing else can legally or technically
+  generate it, and the upstream Windows recomp binaries are x86_64 PE modules
+  that must NOT be used as Android libraries.
+- codegen and the game module build happen on the user's PC with
+  `tools/prepare_game.py` + a host SDK build (docs/CODEGEN.md). Until that
+  output is staged, JUGAR stays disabled by `NativeGate.gameStatus`.
+
+Verified upstream facts the pipeline builds on:
+
+- The recompilation targets Title Update #2; upstream requires the STFS
+  package `TU_16L61VP_0000004000000.00000000000G1` (its name code decodes to
+  title id 4D5307F9). The dump's own copy is enough — no other ISO needed.
+- The TU is signed with console keys, so public RSA verification applies to
+  the XEX only; the decisive TU check is the delta-apply result (patched XEX
+  version > base version) plus codegen's own validation. The Android import
+  now reports the real Title ID and versions read from the user's files
+  (XexValidator).
+- The upstream manifest's `config/d3d_functions.toml` include belongs to the
+  Windows D3D12 renderer and is dropped for Android.
+
+Pending limitations:
+
+1. On-device gameplay is unproven until a user builds and stages
+   `libpgr4_recompiled.so`; the repo fakes nothing.
+2. TU delta application is not implemented on-device: use the upstream PC
+   flow (pgr4_launcher / xextool) to produce TitleUpdate/default.xex.
+3. The upstream manifest was generated against SDK 0.10; the keys are
+   validated against the 0.13.1 schema, but the first real codegen run may
+   surface renames.
+4. AdrenoTools driver selection needs an app restart; the touch HUD zones
+   are provisional until real racing feedback exists.
