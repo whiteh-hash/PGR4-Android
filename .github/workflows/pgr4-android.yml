@@ -52,9 +52,9 @@ jobs:
             https://github.com/rexglue/rexglue-sdk.git .work/rexglue-sdk
           git -C .work/rexglue-sdk submodule status --recursive
           git clone --depth 1 --shallow-submodules --recurse-submodules \
-            https://github.com/bylaws/libadrenotools.git .work/libadrenotools
-          git -C .work/libadrenotools submodule status --recursive
-          python3 scripts/apply_rexglue_android.py .work/rexglue-sdk .work/libadrenotools
+            https://github.com/bylaws/libadrenotools.git .work/rexglue-sdk/thirdparty/libadrenotools
+          git -C .work/rexglue-sdk/thirdparty/libadrenotools submodule status --recursive
+          python3 scripts/apply_rexglue_android.py .work/rexglue-sdk .work/rexglue-sdk/thirdparty/libadrenotools
 
       - name: Configure Android runtime
         run: |
