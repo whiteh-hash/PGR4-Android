@@ -46,3 +46,13 @@ extern "C" __attribute__((visibility("default"))) int pgr4_recompiled_entry(
   }
   return app.Shutdown();
 }
+
+/* Runtime identity contract: CI's synthetic bridge must never be mistaken
+ * for a generated game image by the Android launcher or shell. */
+extern "C" __attribute__((visibility("default"))) int pgr4_recompiled_has_game_image() {
+#if defined(PGR4_ANDROID_STUB_INIT)
+  return 0;
+#else
+  return 1;
+#endif
+}
