@@ -23,6 +23,13 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
 
+import java.io.BufferedReader;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
 /** PGR4 launcher: imports the user's own game files into SDL's private data root. */
 public final class Pgr4LauncherActivity extends Activity {
     private static final int PICK_GAME_FOLDER = 4104;
@@ -36,6 +43,7 @@ public final class Pgr4LauncherActivity extends Activity {
     private Button importButton;
     private Button playButton;
     private Button gpuButton;
+    private Button logButton;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -47,9 +55,11 @@ public final class Pgr4LauncherActivity extends Activity {
         importButton = findViewById(R.id.btnImport);
         playButton = findViewById(R.id.btnPlay);
         gpuButton = findViewById(R.id.btnGpu);
+        logButton = findViewById(R.id.btnLog);
         importButton.setOnClickListener(v -> openFolderPicker());
         playButton.setOnClickListener(v -> startGameIfReady());
         gpuButton.setOnClickListener(v -> showGpuDriverDialog());
+        logButton.setOnClickListener(v -> showLogDialog());
 
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         String saved = prefs.getString(KEY_GAME_TREE, null);
@@ -264,6 +274,44 @@ public final class Pgr4LauncherActivity extends Activity {
         boolean ready = imported && game != null && game.startsWith("ok|");
         playButton.setEnabled(ready);
         playButton.setText(ready ? "JUGAR PGR4" : "JUGAR • REQUIERE CÓDIGO DEL JUEGO");
+    }
+
+    /** Last lines of the in-app report: verdicts + mirrored SDK/SDL_Log lines.
+     *  This is how Gate B failures are diagnosed without adb. */
+    private void showLogDialog() {
+        List<String> lines = new ArrayList<>();
+        File report = new File(getFilesDir(), "gate_report.txt");
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new FileInputStream(report), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) lines.add(line);
+        } catch (Exception e) {
+            lines.add("(sin reporte todavía: " + e.getClass().getSimpleName() + ")");
+            lines.add("Pulsa JUGAR PGR4 una vez y vuelve a VER LOG.");
+        }
+        final int maxLines = 120;
+        int from = Math.max(0, lines.size() - maxLines);
+        StringBuilder body = new StringBuilder();
+        if (from > 0) body.append("… (últimas ").append(maxLines).append(" líneas de ")
+                .append(lines.size()).append(")\n\n");
+        for (int i = from; i < lines.size(); i++) {
+            body.append(lines.get(i)).append('\n');
+        }
+        TextView logView = new TextView(this);
+        logView.setText(body.length() == 0 ? "(reporte vacío)" : body.toString());
+        logView.setTextIsSelectable(true);
+        logView.setTypeface(android.graphics.Typeface.MONOSPACE);
+        logView.setTextSize(11f);
+        logView.setTextColor(0xFFD8DEE6);
+        logView.setBackgroundColor(0xFF0E1319);
+        logView.setPadding(24, 24, 24, 24);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(logView);
+        new AlertDialog.Builder(this)
+                .setTitle("Reporte del motor (gate_report.txt)")
+                .setView(scroll)
+                .setPositiveButton("CERRAR", null)
+                .show();
     }
 
     private void startGameIfReady() {

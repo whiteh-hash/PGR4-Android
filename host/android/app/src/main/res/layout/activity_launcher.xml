@@ -92,6 +92,16 @@
             android:textColor="#FFFFFF"
             android:textSize="14sp" />
 
+        <Button
+            android:id="@+id/btnLog"
+            android:layout_width="match_parent"
+            android:layout_height="54dp"
+            android:layout_marginTop="12dp"
+            android:backgroundTint="#26313D"
+            android:text="VER LOG"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp" />
+
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

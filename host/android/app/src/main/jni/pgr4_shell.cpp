@@ -45,6 +45,7 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <mutex>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -56,6 +57,7 @@ static bool g_providers_listed = false;
 static bool g_surface_created = false;
 static bool g_required_runtime_loaded = false;
 static std::string g_report_path;
+static std::mutex g_report_mutex;
 
 static SDL_JoystickID g_touch_joystick_id = 0;
 static SDL_Joystick* g_touch_joystick = nullptr;
@@ -131,13 +133,14 @@ Java_dev_whiteh_pgr4_Pgr4Activity_nativeSetPause(JNIEnv*, jclass, jboolean down)
 }
 
 
-/* In-app log (launcher reads this file): every Verdict line is appended, so
- * the last Gate A run is always visible inside the app, no adb needed. */
+/* In-app log (the launcher's VER LOG button shows it): every Verdict line is
+ * appended, so the last run is always visible inside the app, no adb needed. */
 static void ReportAppend(const char* line)
 {
     if (g_report_path.empty()) {
         return;
     }
+    std::lock_guard<std::mutex> lock(g_report_mutex);
     FILE* f = std::fopen(g_report_path.c_str(), "a");
     if (!f) {
         return;
@@ -151,6 +154,51 @@ static void Verdict(const char* line)
     __android_log_print(ANDROID_LOG_INFO, SHELL_TAG, "%s", line);
     SDL_Log("%s", line);
     ReportAppend(line);
+}
+
+/* The SDK and the shell both report through SDL_Log, which on Android only
+ * reaches logcat (adb-only). The launcher has no adb, so mirror INFO-and-up
+ * messages into the in-app report: when Gate B fails, VER LOG shows the
+ * exact SDK line (e.g. the real LaunchTitle failure reason) on the device. */
+static void MirroredLogOutput(void* /*userdata*/, int category,
+                              SDL_LogPriority priority, const char* message)
+{
+    int android_level = ANDROID_LOG_INFO;
+    switch (priority) {
+    case SDL_LOG_PRIORITY_TRACE:
+    case SDL_LOG_PRIORITY_VERBOSE:
+        android_level = ANDROID_LOG_VERBOSE;
+        break;
+    case SDL_LOG_PRIORITY_DEBUG:
+        android_level = ANDROID_LOG_DEBUG;
+        break;
+    case SDL_LOG_PRIORITY_INFO:
+        android_level = ANDROID_LOG_INFO;
+        break;
+    case SDL_LOG_PRIORITY_WARN:
+        android_level = ANDROID_LOG_WARN;
+        break;
+    case SDL_LOG_PRIORITY_ERROR:
+        android_level = ANDROID_LOG_ERROR;
+        break;
+    case SDL_LOG_PRIORITY_CRITICAL:
+        android_level = ANDROID_LOG_FATAL;
+        break;
+    default:
+        break;
+    }
+    if (priority >= SDL_LOG_PRIORITY_VERBOSE && priority <= SDL_LOG_PRIORITY_DEBUG) {
+        /* keep logcat verbose, but do not flood the in-app report */
+        __android_log_print(android_level, "SDL", "(%d) %s", category, message);
+        return;
+    }
+    __android_log_print(android_level, "SDL", "(%d) %s", category, message);
+    ReportAppend(message);
+}
+
+static void InstallLogMirror()
+{
+    SDL_LogSetOutputFunction(MirroredLogOutput, nullptr);
 }
 
 /* Pgr4Activity.showResultToast(String) posts a Toast on the UI thread. A
@@ -501,6 +549,8 @@ static int RunGateBBoot(void* game_lib, const char* pref_path)
         SDL_Log("game: dlsym(pgr4_recompiled_entry) failed: %s", dlerror());
         SDL_Log("game: rebuild libpgr4_recompiled.so from game/CMakeLists.txt "
                 "(docs/CODEGEN.md)");
+        ShowToast("PGR4: el APK no exporta pgr4_recompiled_entry — instalaste "
+                  "un APK sin el código del juego");
         return 1;
     }
     Verdict("PGR4SMOKE: game entry resolved — booting title (Gate B)");
@@ -541,6 +591,14 @@ static int RunGateBBoot(void* game_lib, const char* pref_path)
                   "PGR4SMOKE: %s Gate B title session ended (exit code %d)",
                   exit_code == 0 ? "PASS" : "FAIL", exit_code);
     Verdict(line);
+    if (exit_code != 0) {
+        char toast[160];
+        std::snprintf(toast, sizeof(toast),
+                      "PGR4: Gate B terminó con error (código %d). "
+                      "Abre el lanzador y pulsa VER LOG para el motivo exacto.",
+                      exit_code);
+        ShowToast(toast);
+    }
     return exit_code == 0 ? 0 : 1;
 }
 
@@ -736,6 +794,11 @@ int main(int argc, char* argv[])
 {
     (void)argc;
     (void)argv;
+
+    /* Mirror every INFO+ SDL_Log into the in-app report first: without this
+     * the SDK's failure lines never leave logcat and the launcher's VER LOG
+     * only sees our verdicts. */
+    InstallLogMirror();
 
     Verdict("PGR4SMOKE: starting PGR4 Android shell (no game data)");
     char header[96];
