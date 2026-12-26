@@ -227,3 +227,67 @@ loaded — nothing heavier happens inside the handler. The launcher shows a
 visible warning when the last run ended this way (a crashed run never
 writes its `title session ended` verdict). Long sessions keep the report
 fast: past 2 MiB the file is trimmed to its last 512 KiB at launch.
+
+## Gate B SIGABRT root cause and fix (0.9-gateb-alloc)
+
+The first Gate B run with a real game image died with SIGABRT seconds
+after the `game entry resolved — booting title` handover. Symbolizing the
+0.8 crash block against the exact APK `.so` files
+(all rexglue libraries keep `.symtab` + DWARF line tables even in Release)
+resolved every frame:
+
+| frame | symbol | source |
+|---|---|---|
+| #02 | `abort` | libc.so (fault addr was pid\|uid<<32 of the tgkill — self-raised) |
+| #03 | `rex::memory::detail::DeleteBlock(void*, unsigned long, AllocType)+0x114` | `host_alloc.cpp:246` (abort inside `ReportError`) |
+| #04/#05 | `rex::CLIArgList::Parse(span)` → `Parse(int, char**)` | `cli_arg_list.cpp` + libc++ `__new/allocate.h` inlines |
+| #06 | `pgr4_recompiled_entry+0x64` | `pgr4_android_bridge.cpp:44` (`app.Init(rex::CLIArgList::Parse(argc, argv))`) |
+
+Disassembly of `DeleteBlock` showed Release builds compile out the
+`kChecks` guards (`kTypeMismatch` / `kSizeMismatch`), leaving only the
+header check: pointer alignment and `magic == 0xA110C8ED`
+(`BlockError::kForeignPointer`) → `fprintf(stderr, "host allocator: %p: ...")`
+→ `rex::platform::Break()` → `abort()`.
+
+Root cause — an allocator interposition asymmetry between the SDK's
+`cmake/rexglue_host_alloc_stub.cpp` (added to every rexglue binary: each
+module exports its own `operator new/delete` forwarding to
+`NewBlock`/`DeleteBlock`, so "memory allocated in one binary can be freed in
+another") and Android's shared libc++:
+
+1. `pgr4_android_bridge.cpp` passes long argv strings (`--app.root=...`,
+   `--game_data_root=...`). Copying them inside `rex::CLIArgList::Parse`
+   constructs heap-backed `std::string`s through libc++'s **extern-template
+   explicit instantiation** `basic_string::__init`, which lives in
+   `libc++_shared.so` and therefore allocates with **libc++_shared's own
+   weak `operator new` → plain `malloc()`, no allocator header**.
+2. The string destructors are inlined into `librexbase`'s `Parse`, so the
+   matching `operator delete(void*, size_t)` resolves to **librexbase's
+   thunk → `DeleteBlock`**, which requires the `0xA110C8ED` header.
+3. Header absent → `kForeignPointer` → abort. The first heap string freed
+   inside any rexglue module is fatal; everything before `CLIArgList::Parse`
+   happens to use C APIs only, which is why the process boots that far.
+
+Fix, at build time, for every rexglue binary (runtime modules + the game
+module): `apply_rexglue_android.py` now patches
+`cmake/rexglue_target.cmake::rexglue_link_host_allocator` to also add
+`_LIBCPP_DISABLE_EXTERN_TEMPLATE`. Each binary then compiles its own libc++
+template instantiations, pairing construction and destruction of the same
+object inside one module through the same forwarders. Cross-module string
+passing stays correct because all rexglue binaries have both the stub and
+the local instantiations.
+
+Two hardening measures ride along (defense in depth for Gate C):
+
+- **Allocator error handler**: the shell installs
+  `rex::memory::detail::SetBlockErrorHandler` (dlsym by mangled name) after
+  the runtime loads. Any later block-check failure logs the error kind and
+  pointer into gate_report.txt (and logcat) and **leaks instead of
+  aborting**, keeping the session alive long enough to diagnose it.
+- **stderr mirror**: the shell redirects process stderr to
+  `<files>/stderr.log` (unbuffered, appended, trimmed with the same
+  2 MiB → 512 KiB policy as the report) before any runtime library loads,
+  and the launcher's VER LOG appends its tail under
+  `---- stderr del proceso (stderr.log) ----`. On Android app stderr is
+  normally /dev/null, so C asserts, fortify checks and any other
+  pre-abort `fprintf(stderr, ...)` were previously invisible on device.
