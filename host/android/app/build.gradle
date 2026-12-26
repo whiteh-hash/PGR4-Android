@@ -10,8 +10,8 @@ android {
         applicationId "dev.whiteh.pgr4"
         minSdk 28           // ReXGlue Android runtime targets API 28 (Bionic iconv)
         targetSdk 35
-        versionCode 8
-        versionName "0.8-gateb-diag"
+        versionCode 9
+        versionName "0.9-stable-signing"
     }
 
     // Native libraries are prebuilt by build_libshell.sh into
@@ -19,7 +19,24 @@ android {
     // libc++_shared.so, libpgr4_shell.so); this module only packages them,
     // so Gradle needs no NDK.
 
+    signingConfigs {
+        debug {
+            // Keystore determinista (comprometido): todos los APK — Gate A de
+            // este repo y Gate B del repo privado pgr4-inbox — salen con la
+            // MISMA firma. Así cada APK nuevo se instala ENCIMA del anterior
+            // sin desinstalar, y los datos importados (5.9 GB en
+            // getExternalFilesDir, borrados al desinstalar) se conservan.
+            // Es una key de debug con contraseña estándar: no guarda secretos.
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled false
         }
