@@ -151,9 +151,13 @@ What CI cannot produce (by design, without hiding it):
   consumes the user's own PGR4 dump; nothing else can legally or technically
   generate it, and the upstream Windows recomp binaries are x86_64 PE modules
   that must NOT be used as Android libraries.
-- codegen and the game module build happen on the user's PC with
-  `tools/prepare_game.py` + a host SDK build (docs/CODEGEN.md). Until that
-  output is staged, JUGAR stays disabled by `NativeGate.gameStatus`.
+- codegen and the game module build run on the user's PC with
+  `tools/prepare_game.py` + a host SDK build (docs/CODEGEN.md) — or
+  end-to-end in the owner's PRIVATE pipeline (`whiteh-hash/pgr4-inbox`,
+  workflow `codegen.yml`): verified release assets → codegen → NDK build of
+  `libpgr4_recompiled.so` → Gate B APK as a private release. Until the game
+  module is staged on the device, JUGAR stays disabled by
+  `NativeGate.gameStatus`.
 
 Verified upstream facts the pipeline builds on:
 
