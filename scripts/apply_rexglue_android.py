@@ -608,6 +608,265 @@ endfunction ()""",
 endfunction ()""",
 )
 
+# ---------------------------------------------------------------------------
+# Host allocator unification (0.9.1-gateb-alloc2, local Android patch).
+#
+# Run #16 fixed the SIGABRT by compiling libc++ template instantiations into
+# every rexglue binary, but hundreds of kForeignPointer check failures
+# remained during title boot: the NON-template half of libc++ lives compiled
+# inside libc++_shared.so (std::filesystem — librexfilesystem imports 16 of
+# its symbols — plus std::locale and the iostream machinery), so objects
+# built by that code are allocated with libc++'s own operator new (plain
+# malloc, scudo pointers) and are still freed through the modules' operator
+# delete -> DeleteBlock, whose per-block header check cannot recognize them.
+#
+# Rebuilding libc++ is not an option and per-pointer ownership tracking
+# would cost real memory on every allocation, so the Android build
+# unifies the process on ONE allocator instead: AllocBlock/DeleteBlock
+# become thin, headerless wrappers over BackendAlloc/BackendFree
+# (bionic malloc/scudo). Every pointer in the process is then a plain
+# malloc pointer — SDL3, libc++_shared, all rexglue modules and the game —
+# and freeing from any module is correct. Scudo's own hardening (quarantine,
+# double-free and invalid-free detection with clear abort messages, visible
+# through the crash handler and the stderr mirror) replaces the magic
+# checks. Counters survive (CountAlloc exact, CountFree exact for sized
+# deletes); HostSize returns 0 (it has no callers in the SDK).
+replace_once(
+    "src/base/host_alloc.cpp",
+    """u64 Pack(u64 size, Tag tag, detail::AllocType type) noexcept {
+  return size | (static_cast<u64>(tag) << kSizeBits) | (static_cast<u64>(type) << 56);
+}""",
+    """#if !REX_PLATFORM_ANDROID
+u64 Pack(u64 size, Tag tag, detail::AllocType type) noexcept {
+  return size | (static_cast<u64>(tag) << kSizeBits) | (static_cast<u64>(type) << 56);
+}
+#endif  // !REX_PLATFORM_ANDROID""",
+)
+replace_once(
+    "src/base/host_alloc.cpp",
+    """Header* HeaderOf(void* ptr) noexcept {
+  return reinterpret_cast<Header*>(static_cast<u8*>(ptr) - kHeaderSize);
+}""",
+    """#if !REX_PLATFORM_ANDROID
+Header* HeaderOf(void* ptr) noexcept {
+  return reinterpret_cast<Header*>(static_cast<u8*>(ptr) - kHeaderSize);
+}
+#endif  // !REX_PLATFORM_ANDROID""",
+)
+replace_once(
+    "src/base/host_alloc.cpp",
+    """void ReportError(detail::BlockError error, const void* ptr) noexcept {""",
+    """#if !REX_PLATFORM_ANDROID
+void ReportError(detail::BlockError error, const void* ptr) noexcept {""",
+)
+replace_once(
+    "src/base/host_alloc.cpp",
+    """  std::fprintf(stderr, "host allocator: %p: %s\\n", ptr, kText[static_cast<size_t>(error)]);
+  rex::platform::Break();
+  std::abort();
+}""",
+    """  std::fprintf(stderr, "host allocator: %p: %s\\n", ptr, kText[static_cast<size_t>(error)]);
+  rex::platform::Break();
+  std::abort();
+}
+#endif  // !REX_PLATFORM_ANDROID""",
+)
+replace_once(
+    "src/base/host_alloc.cpp",
+    """size_t HostSize(const void* ptr) noexcept {
+  const Header* header = reinterpret_cast<const Header*>(static_cast<const u8*>(ptr) - kHeaderSize);
+  return static_cast<size_t>(header->packed & kSizeMask);
+}""",
+    """size_t HostSize(const void* ptr) noexcept {
+#if !REX_PLATFORM_ANDROID
+  const Header* header = reinterpret_cast<const Header*>(static_cast<const u8*>(ptr) - kHeaderSize);
+  return static_cast<size_t>(header->packed & kSizeMask);
+#else
+  (void)ptr;
+  return 0;
+#endif
+}""",
+)
+replace_once(
+    "src/base/host_alloc.cpp",
+    """void* AllocBlock(size_t size, size_t align, detail::AllocType type) noexcept {
+  if (g_fail_count.load(std::memory_order_relaxed) != 0 &&
+      g_fail_count.fetch_sub(1, std::memory_order_relaxed) != 0) {
+    return nullptr;
+  }
+  if (align != 0 && !std::has_single_bit(align)) {
+    return nullptr;
+  }
+  const size_t effective = align > kHeaderSize ? align : kHeaderSize;
+  if (size > kSizeMask || size > SIZE_MAX - effective - kHeaderSize) {
+    return nullptr;
+  }
+  const size_t offset = effective;
+  void* base = BackendAlloc(offset + size, effective);
+  if (!base) {
+    return nullptr;
+  }
+  u8* user = static_cast<u8*>(base) + offset;
+  const Tag tag = t_thread.tag;
+  Header* header = HeaderOf(user);
+  header->magic = kLiveMagic;
+  header->base_offset = static_cast<u32>(offset);
+  header->packed = Pack(size, tag, type);
+  if constexpr (kChecks) {
+    std::memset(user, kNewFill, size);
+  }
+#ifdef REXGLUE_ENABLE_PROFILING
+  if (ReportAlloc(user, size, tag)) {
+    header->packed |= kReportedBit;
+  }
+#endif
+  CountAlloc(tag, size);
+  return user;
+}""",
+    """void* AllocBlock(size_t size, size_t align, detail::AllocType type) noexcept {
+#if !REX_PLATFORM_ANDROID
+  if (g_fail_count.load(std::memory_order_relaxed) != 0 &&
+      g_fail_count.fetch_sub(1, std::memory_order_relaxed) != 0) {
+    return nullptr;
+  }
+  if (align != 0 && !std::has_single_bit(align)) {
+    return nullptr;
+  }
+  const size_t effective = align > kHeaderSize ? align : kHeaderSize;
+  if (size > kSizeMask || size > SIZE_MAX - effective - kHeaderSize) {
+    return nullptr;
+  }
+  const size_t offset = effective;
+  void* base = BackendAlloc(offset + size, effective);
+  if (!base) {
+    return nullptr;
+  }
+  u8* user = static_cast<u8*>(base) + offset;
+  const Tag tag = t_thread.tag;
+  Header* header = HeaderOf(user);
+  header->magic = kLiveMagic;
+  header->base_offset = static_cast<u32>(offset);
+  header->packed = Pack(size, tag, type);
+  if constexpr (kChecks) {
+    std::memset(user, kNewFill, size);
+  }
+#ifdef REXGLUE_ENABLE_PROFILING
+  if (ReportAlloc(user, size, tag)) {
+    header->packed |= kReportedBit;
+  }
+#endif
+  CountAlloc(tag, size);
+  return user;
+#else
+  // PGR4 Android: headerless pass-through — see the block comment above.
+  // Guards kept: failure injection (tests) and alignment validation.
+  (void)type;
+  if (g_fail_count.load(std::memory_order_relaxed) != 0 &&
+      g_fail_count.fetch_sub(1, std::memory_order_relaxed) != 0) {
+    return nullptr;
+  }
+  if (align != 0 && !std::has_single_bit(align)) {
+    return nullptr;
+  }
+  if (size > kSizeMask) {
+    return nullptr;
+  }
+  void* user = BackendAlloc(size, align);
+  if (!user) {
+    return nullptr;
+  }
+  CountAlloc(t_thread.tag, size);
+  return user;
+#endif
+}""",
+)
+replace_once(
+    "src/base/host_alloc.cpp",
+    """void DeleteBlock(void* ptr, size_t size, AllocType type) noexcept {
+  if (!ptr) {
+    return;
+  }
+  Header* header = HeaderOf(ptr);
+  if (reinterpret_cast<uintptr_t>(ptr) % kHeaderSize != 0 || header->magic != kLiveMagic) {
+    ReportError(BlockError::kForeignPointer, ptr);
+    return;
+  }
+  if constexpr (kChecks) {
+    const AllocType made = static_cast<AllocType>((header->packed >> 56) & 0x7F);
+    if (made != type && made != AllocType::kRaw && type != AllocType::kRaw) {
+      ReportError(BlockError::kTypeMismatch, ptr);
+      return;
+    }
+    if (size != 0 && size != (header->packed & kSizeMask)) {
+      ReportError(BlockError::kSizeMismatch, ptr);
+      return;
+    }
+  }
+  const size_t block_size = static_cast<size_t>(header->packed & kSizeMask);
+  const Tag tag = static_cast<Tag>((header->packed >> kSizeBits) & 0xFF);
+  const size_t offset = header->base_offset;
+#ifdef REXGLUE_ENABLE_PROFILING
+  if (header->packed & kReportedBit) {
+    ReportFree(ptr, tag);
+  }
+#endif
+  header->magic = kFreedMagic;
+  if constexpr (kChecks) {
+    std::memset(ptr, kFreedFill, block_size);
+  }
+  CountFree(tag, block_size);
+  BackendFree(static_cast<u8*>(ptr) - offset, offset > kHeaderSize);
+}""",
+    """void DeleteBlock(void* ptr, size_t size, AllocType type) noexcept {
+#if !REX_PLATFORM_ANDROID
+  if (!ptr) {
+    return;
+  }
+  Header* header = HeaderOf(ptr);
+  if (reinterpret_cast<uintptr_t>(ptr) % kHeaderSize != 0 || header->magic != kLiveMagic) {
+    ReportError(BlockError::kForeignPointer, ptr);
+    return;
+  }
+  if constexpr (kChecks) {
+    const AllocType made = static_cast<AllocType>((header->packed >> 56) & 0x7F);
+    if (made != type && made != AllocType::kRaw && type != AllocType::kRaw) {
+      ReportError(BlockError::kTypeMismatch, ptr);
+      return;
+    }
+    if (size != 0 && size != (header->packed & kSizeMask)) {
+      ReportError(BlockError::kSizeMismatch, ptr);
+      return;
+    }
+  }
+  const size_t block_size = static_cast<size_t>(header->packed & kSizeMask);
+  const Tag tag = static_cast<Tag>((header->packed >> kSizeBits) & 0xFF);
+  const size_t offset = header->base_offset;
+#ifdef REXGLUE_ENABLE_PROFILING
+  if (header->packed & kReportedBit) {
+    ReportFree(ptr, tag);
+  }
+#endif
+  header->magic = kFreedMagic;
+  if constexpr (kChecks) {
+    std::memset(ptr, kFreedFill, block_size);
+  }
+  CountFree(tag, block_size);
+  BackendFree(static_cast<u8*>(ptr) - offset, offset > kHeaderSize);
+#else
+  // PGR4 Android: headerless pass-through — see the block comment above.
+  // A foreign pointer here is impossible by construction: every allocation
+  // in the process is a plain malloc pointer, so BackendFree is always the
+  // correct free. Double frees are caught by scudo with a clear message.
+  (void)type;
+  if (!ptr) {
+    return;
+  }
+  CountFree(t_thread.tag, size);
+  BackendFree(ptr, false);
+#endif
+}""",
+)
+
 # Do not ask the Android NDK for desktop Linux window and audio development packages.
 replace_once(
     "thirdparty/CMakeLists.txt",
@@ -675,6 +934,7 @@ checks = {
     root / "src/gpu/CMakeLists.txt": "NOT WIN32 AND NOT APPLE AND NOT ANDROID",
     root / "thirdparty/CMakeLists.txt": "UNIX AND NOT APPLE AND NOT ANDROID",
     root / "cmake/rexglue_target.cmake": "_LIBCPP_DISABLE_EXTERN_TEMPLATE",
+    root / "src/base/host_alloc.cpp": "headerless pass-through — see the block comment above",
     root / "docs/site/pages/appendix/third-party.md": "| libadrenotools |",
 }
 for path, needle in checks.items():
