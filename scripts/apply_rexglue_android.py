@@ -573,6 +573,41 @@ endif ()""",
 endif ()""",
 )
 
+# The SDK's host-allocator forwarders route every operator new/delete in a
+# rexglue binary through NewBlock/DeleteBlock (librexbase), whose free path
+# validates a per-block header. On Android that invariant is broken by the
+# shared libc++: the extern-template explicit instantiations of std::string
+# and std::vector live in libc++_shared.so, so buffers created by
+# basic_string::__init & friends are allocated with libc++'s own operator
+# new (plain malloc, no header), while the module-inlined destructors free
+# them through the module's operator delete -> DeleteBlock. The first heap
+# string freed inside any rexglue module then aborts the process
+# (BlockError::kForeignPointer -> Break() -> abort(), SIGABRT). Observed at
+# Gate B boot: rex::CLIArgList::Parse freeing the long --app.root /
+# --game_data_root argv strings (librexbase DeleteBlock+0x114, called from
+# pgr4_recompiled_entry). Compiling the libc++ template instantiations into
+# every target restores the pairing: construction and destruction of the
+# same std object happen in the same binary, through the same forwarders.
+replace_once(
+    "cmake/rexglue_target.cmake",
+    """    target_sources(
+      ${target_name} PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rexglue_host_alloc_stub.cpp"
+    )
+  endif ()
+endfunction ()""",
+    """    target_sources(
+      ${target_name} PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rexglue_host_alloc_stub.cpp"
+    )
+    # Android: keep libc++ template instantiations local to each binary. With
+    # the shared libc++_shared the explicit instantiations of std::string/std::vector
+    # live in libc++_shared.so and allocate with its operator new (plain
+    # malloc), which DeleteBlock cannot recognize on free -> kForeignPointer
+    # abort. Local instantiations pair new/delete inside this target.
+    target_compile_definitions(${target_name} PRIVATE _LIBCPP_DISABLE_EXTERN_TEMPLATE)
+  endif ()
+endfunction ()""",
+)
+
 # Do not ask the Android NDK for desktop Linux window and audio development packages.
 replace_once(
     "thirdparty/CMakeLists.txt",
@@ -639,6 +674,7 @@ checks = {
     root / "src/base/threading_android.cpp": "g_android_pthread_getname_np",
     root / "src/gpu/CMakeLists.txt": "NOT WIN32 AND NOT APPLE AND NOT ANDROID",
     root / "thirdparty/CMakeLists.txt": "UNIX AND NOT APPLE AND NOT ANDROID",
+    root / "cmake/rexglue_target.cmake": "_LIBCPP_DISABLE_EXTERN_TEMPLATE",
     root / "docs/site/pages/appendix/third-party.md": "| libadrenotools |",
 }
 for path, needle in checks.items():
