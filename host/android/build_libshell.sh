@@ -75,8 +75,16 @@ GAME_LIB="${3:-${GAME_LIB:-}}"
 if [[ -n "$GAME_LIB" ]]; then
   [[ -f "$GAME_LIB" ]] || { echo "game lib not found: $GAME_LIB" >&2; exit 1; }
   NM="$TOOLCHAIN/bin/llvm-nm"
-  if "$NM" -D --defined-only "$GAME_LIB" | grep -q "pgr4_recompiled_entry"; then
+  # grep -q exits on the first match and SIGPIPEs llvm-nm once the symbol
+  # table is large (a real game module exports thousands of symbols, well
+  # beyond the 64K pipe buffer); under `set -o pipefail` that makes this if
+  # evaluate false even though the symbol IS exported. Capture to a file.
+  NM_OUT="$(mktemp)"
+  trap 'rm -f "$NM_OUT"' EXIT
+  "$NM" -D --defined-only "$GAME_LIB" > "$NM_OUT"
+  if grep -q "pgr4_recompiled_entry" "$NM_OUT"; then
     echo "game lib exports pgr4_recompiled_entry: $GAME_LIB"
+    echo "defined dynamic symbols: $(wc -l < "$NM_OUT")"
   else
     echo "ERROR: $GAME_LIB does not export pgr4_recompiled_entry." >&2
     echo "       Build it from game/CMakeLists.txt (docs/CODEGEN.md); the" >&2
