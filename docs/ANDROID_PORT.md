@@ -358,3 +358,71 @@ module and removes a whole class of cross-DSO template behavior.
 - Real heap corruption surfaces as scudo aborts (`SIGABRT` from libc with
   `Abort message: ...` in the tombstone and stderr content in
   `stderr.log`) instead of `kForeignPointer` reports.
+
+## Gate B "exit code 1" root cause and on-device Title Update staging
+(0.9.2-gateb-tu)
+
+With the allocator flood gone, the 12:59 run of 2026-12-26 still ended in a
+silent `game: title session exit code: 1` — and this time with an EMPTY
+`stderr.log` (the launcher appends its tail only when non-empty, and the
+report shows no stderr section). Three SDK facts, read from
+`include/rex/app/app.h` + `include/rex/logging/logger.h` (v0.13.1), explain
+every previous silent exit:
+
+1. `TitleApp::Shutdown()` returns *"the exit code passed to
+   RequestShutdown if there was one, else 1 when a step failed, else 0"* —
+   so exit 1 IS a failed `Init`/`LaunchTitle`, every time.
+2. `TitleApp::LaunchTitle` returns `Result<void>` — *"Ok, or an error, which
+   the app shows to the player"* — i.e. through `App::ReportError`, whose
+   default sink is the SDK UI/console, not stderr and not `SDL_Log`.
+3. The SDK logger writes its console sink to **stdout** (`REX_SETTING(bool,
+   console, true, ...)`) and keeps a **log file** under
+   `{app.root}/logs` (`REX_SETTING(std::filesystem::path, log_root,
+   "{app.root}/logs", ...)`). On Android, before this change, stdout was
+   /dev/null and the log file was never surfaced — so the failure line was
+   written to two channels the launcher could not see.
+
+The boot itself never had a chance: the 12:59 report booted **without**
+`--update_data_root` (no `update data root:` line). Upstream is explicit
+(`docs/CODEGEN.md`): the game does not launch without a Title Update.
+`IMPORTAR JUEGO` copies the user's tree 1:1, so the update arrives as
+whatever the dump happens to carry — a `TitleUpdate/` folder at some other
+level, a loose already-patched XEX (`TitleUpdate_default.xex`), or the
+`TU_*` STFS package that `tools/prepare_game.py` extracts on the PC but
+nothing extracted on the phone.
+
+### Fixes in 0.9.2
+
+- **On-device Title Update staging** (`pgr4_shell.cpp` `EnsureTitleUpdate`,
+  reader in `pgr4_stfs.h`): before booting, the shell stages
+  `<game_data_root>/TitleUpdate/default.xex` from the best candidate found
+  in the imported tree (bounded DFS, depth 3): a real `TitleUpdate/` folder
+  is passed directly, a loose `*titleupdate*.xex` is copied (XEX2 magic
+  checked), and a `TU_*` PIRS/CON/LIVE package is parsed as a full STFS
+  volume — the same Xenia-derived offsets as `tools/stfs.py` — extracting
+  `default.xex` with every block SHA-1 verified against the package's own
+  hash tables (tmp + rename, so a failure never leaves a truncated XEX).
+  When nothing is staged the boot fails HERE with a loud verdict and a
+  toast instead of the silent exit 1. `--update_data_root` is now always
+  passed. The reader is header-only and shared with
+  `scripts/test_stfs_native.cpp`, which replays the synthetic fixtures of
+  `tools/test_stfs.py` against the exact shipped code (extraction is
+  byte-identical to the Python reference; tampered blocks and garbage
+  headers are rejected).
+- **The bridge logs every TitleApp step** (`game/pgr4_android_bridge.cpp`):
+  `Init`/`LaunchTitle` results now print their `rex::Result` error
+  description, `Run` and `Shutdown` are bracketed, and `App::ReportError`
+  is overridden to mirror the SDK's own failure message to stderr (+
+  logcat `PGR4SMOKE`). stderr lands in `stderr.log`, so VER LOG shows the
+  real reason of any future failed step.
+- **stdout mirror**: `stdout.log` next to `stderr.log` (same trim policy)
+  captures the SDK's console sink; the launcher appends both tails and the
+  tail of the newest SDK log file under `{app.root}/logs` (or
+  `{app.root}/whiteh/pgr4-android/logs`) to VER LOG.
+- **IMPORTAR JUEGO accepts `TU_*` packages** as a valid Title Update (the
+  gate previously required a file named `*titleupdate*`); the shell's
+  on-device extraction covers package-only dumps.
+- **Report dedup**: verdicts and allocator events were written twice to
+  `gate_report.txt` (once directly, once through the `SDL_Log` mirror);
+  both paths now write logcat + report exactly once.
+

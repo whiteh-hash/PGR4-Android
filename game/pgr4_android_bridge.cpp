@@ -18,6 +18,15 @@
  * not: on Android the shell owns main and starts the title through the
  * exported entry, so the process keeps a single SDL main.
  *
+ * 0.9.2-gateb-tu: every lifecycle step is logged (Init / LaunchTitle / Run /
+ * Shutdown) and App::ReportError is overridden to mirror the SDK's own error
+ * messages — "Ok, or an error, which the app shows to the player" — into
+ * stderr. TitleApp::Shutdown returns "1 when a step failed" with no other
+ * on-device trace, and the SDK's console sink writes to stdout (both channels
+ * were invisible to the launcher's report before the stdout mirror). stderr
+ * reaches <files>/stderr.log (the shell mirrors it before any runtime
+ * library loads), so the real failure reason is now visible in VER LOG.
+ *
  * No proprietary game content is used, read, or referenced here.
  */
 
@@ -33,18 +42,56 @@
 contract build"
 #endif
 
+#include <android/log.h>
+#include <cstdio>
+#include <string>
+#include <string_view>
+
+namespace {
+
+/* stderr is already the shell-mirrored stderr.log at this point (redirected
+ * before any runtime library loads), so one fprintf is enough for the
+ * in-app report; logcat keeps the adb-visible copy under the PGR4SMOKE tag. */
+void BridgeLog(const std::string& message)
+{
+  __android_log_print(ANDROID_LOG_INFO, "PGR4SMOKE", "pgr4 bridge: %s",
+                      message.c_str());
+  std::fprintf(stderr, "PGR4SMOKE: pgr4 bridge: %s\n", message.c_str());
+}
+
+}  // namespace
+
 class Pgr4AndroidApp : public rex::app::TitleApp {
  public:
   Pgr4AndroidApp() : TitleApp("pgr4_recompiled", kPPCImageConfig) {}
+
+ protected:
+  void ReportError(std::string_view message) override {
+    BridgeLog("TitleApp error: " + std::string(message));
+    TitleApp::ReportError(message);
+  }
 };
 
 extern "C" __attribute__((visibility("default"))) int pgr4_recompiled_entry(
     int argc, char** argv) {
   Pgr4AndroidApp app;
-  if (app.Init(rex::CLIArgList::Parse(argc, argv)) && app.LaunchTitle()) {
-    app.Run();
+  const rex::Result<void> init = app.Init(rex::CLIArgList::Parse(argc, argv));
+  BridgeLog(init ? "TitleApp::Init ok"
+                 : "TitleApp::Init FAILED: " + init.error().GetDescription());
+  if (init) {
+    const rex::Result<void> launch = app.LaunchTitle();
+    BridgeLog(launch ? "TitleApp::LaunchTitle ok"
+                     : "TitleApp::LaunchTitle FAILED: " +
+                           launch.error().GetDescription());
+    if (launch) {
+      BridgeLog("TitleApp::Run (frame loop starts)");
+      app.Run();
+      BridgeLog("TitleApp::Run returned");
+    }
   }
-  return app.Shutdown();
+  const int exit_code = app.Shutdown();
+  BridgeLog("TitleApp::Shutdown -> " + std::to_string(exit_code));
+  return exit_code;
 }
 
 /* Runtime identity contract: CI's synthetic bridge must never be mistaken

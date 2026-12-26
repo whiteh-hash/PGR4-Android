@@ -101,6 +101,21 @@ public final class Pgr4LauncherActivity extends Activity {
         }
     }
 
+    /** Newest *.log file under dir (one level), or null. The SDK keeps its
+     *  own logger file under {app.root}/logs (app.h log_root; app.root is
+     *  SDL_GetPrefPath). That file holds the Init/LaunchTitle failure lines
+     *  that never reach stderr or SDL_Log, so VER LOG surfaces its tail. */
+    private static File newestLogIn(File dir) {
+        File[] files = dir.listFiles(
+                (d, name) -> name.toLowerCase(Locale.ROOT).endsWith(".log"));
+        if (files == null) return null;
+        File newest = null;
+        for (File f : files) {
+            if (newest == null || f.lastModified() > newest.lastModified()) newest = f;
+        }
+        return newest;
+    }
+
 
     private void showGpuDriverDialog() {
         new AlertDialog.Builder(this)
@@ -260,6 +275,10 @@ public final class Pgr4LauncherActivity extends Activity {
                                 if (lower.startsWith("tu_")) {
                                     result.tuName = name;
                                     result.tuStfs = XexValidator.looksLikeStfsPackage(head, headN);
+                                    /* A TU_ package is a valid update source now: the shell
+                                     * stages TitleUpdate/default.xex from it at boot
+                                     * (0.9.2-gateb-tu, on-device STFS extraction). */
+                                    result.update = true;
                                 }
                                 byte[] buffer = new byte[1024 * 256];
                                 int n;
@@ -331,6 +350,24 @@ public final class Pgr4LauncherActivity extends Activity {
             lines.add("");
             lines.add("---- stderr del proceso (stderr.log) ----");
             for (String line : stderrTail.split("\n")) lines.add(line);
+        }
+        String stdoutTail = tailOf(new File(getFilesDir(), "stdout.log"), 16 * 1024);
+        if (!stdoutTail.trim().isEmpty()) {
+            lines.add("");
+            lines.add("---- stdout del proceso (stdout.log) ----");
+            for (String line : stdoutTail.split("\n")) lines.add(line);
+        }
+        File sdkLog = newestLogIn(new File(getFilesDir(), "logs"));
+        if (sdkLog == null) {
+            sdkLog = newestLogIn(new File(getFilesDir(), "whiteh/pgr4-android/logs"));
+        }
+        if (sdkLog != null) {
+            String sdkTail = tailOf(sdkLog, 16 * 1024);
+            if (!sdkTail.trim().isEmpty()) {
+                lines.add("");
+                lines.add("---- log del SDK (" + sdkLog.getName() + ") ----");
+                for (String line : sdkTail.split("\n")) lines.add(line);
+            }
         }
         final int maxLines = 400;
         int from = Math.max(0, lines.size() - maxLines);

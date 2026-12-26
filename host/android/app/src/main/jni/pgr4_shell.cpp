@@ -41,6 +41,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <ctime>
+#include <algorithm>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <stdlib.h>
@@ -65,6 +66,7 @@ static bool g_surface_created = false;
 static bool g_required_runtime_loaded = false;
 static std::string g_report_path;
 static std::string g_stderr_log_path;
+static std::string g_stdout_log_path;
 static std::mutex g_report_mutex;
 
 /* Count of allocator check failures seen this session (rate-limited for
@@ -183,10 +185,12 @@ static void ReportAppend(const char* line)
     std::fclose(f);
 }
 
+/* logcat + report only: the SDL_Log mirror already appends SDL_Log output to
+ * the report, so logging the verdict through SDL_Log too wrote every verdict
+ * line twice in VER LOG. */
 static void Verdict(const char* line)
 {
     __android_log_print(ANDROID_LOG_INFO, SHELL_TAG, "%s", line);
-    SDL_Log("%s", line);
     ReportAppend(line);
 }
 
@@ -541,6 +545,25 @@ static void RedirectStderrToLog()
     SDL_Log("process stderr mirrored to %s", g_stderr_log_path.c_str());
 }
 
+/* Same treatment for C stdout: the SDK's logger writes its console sink to
+ * stdout ("Write to the console", logger.h), and that channel is /dev/null
+ * on Android too. Its in-file log lives under <app.root>/logs (surfaced by
+ * the launcher), but pre-log-file output only ever reached stdout, so the
+ * session-end failure lines were invisible on device. */
+static void RedirectStdoutToLog()
+{
+    if (g_stdout_log_path.empty()) {
+        return;
+    }
+    if (!std::freopen(g_stdout_log_path.c_str(), "ab", stdout)) {
+        SDL_Log("stdout redirect to %s failed: %s", g_stdout_log_path.c_str(),
+                std::strerror(errno));
+        return;
+    }
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    SDL_Log("process stdout mirrored to %s", g_stdout_log_path.c_str());
+}
+
 /* ---- Host allocator error handler (0.9-gateb-alloc) ----
  *
  * librexbase's tagged allocator validates every block on free and, without
@@ -570,12 +593,11 @@ static void AllocatorErrorHandler(unsigned error, const void* ptr)
     if (event > 20 && event % 100 != 0) {
         return;
     }
-    SDL_Log("host allocator check failure #%u: %p: %s (leaking, session continues)",
-            event, ptr, text);
     char line[192];
     std::snprintf(line, sizeof(line),
                   "PGR4SMOKE: WARN host allocator #%u: %p: %s (leaking, session continues)",
                   event, ptr, text);
+    __android_log_print(ANDROID_LOG_WARN, SHELL_TAG, "%s", line);
     ReportAppend(line);
 }
 
@@ -921,6 +943,272 @@ static std::string ResolveGameDataRoot()
     return FindXexFolder(std::string(ext) + "/whiteh/pgr4-android", 3);
 }
 
+/* ---- Title Update assurance (0.9.2-gateb-tu) ----
+ *
+ * TitleApp::Shutdown returns "1 when a step failed" (include/rex/app/app.h):
+ * the silent "exit code 1" of the 0.9.x runs is a failed Init/LaunchTitle,
+ * and upstream refuses to launch without the Title Update (docs/CODEGEN.md).
+ * The 12:59 on-device report booted WITHOUT --update_data_root (no
+ * "update data root:" line): IMPORTAR JUEGO keeps the dump's own layout, so
+ * the update arrives as a TitleUpdate/ folder somewhere else, a loose
+ * already-patched XEX (TitleUpdate_default.xex), or the TU_ STFS package
+ * that the PC pipeline extracts but the phone previously did not.
+ *
+ * This block stages <game_data_root>/TitleUpdate/default.xex from any of
+ * those before booting — search, copy, or on-device STFS extraction (SHA-1
+ * verified against the package's own hash tables) — and fails the boot with
+ * a loud verdict when nothing usable is found, instead of the silent exit 1.
+ *
+ * The STFS reader mirrors tools/stfs.py offsets exactly (Xenia-derived
+ * layout, cross-checked against real Microsoft-signed packages and the
+ * synthetic fixtures of tools/test_stfs.py).
+ */
+/* The STFS reader + SHA-1 live in pgr4_stfs.h, shared with
+ * scripts/test_stfs_native.cpp so the synthetic-package fixtures of
+ * tools/test_stfs.py validate the shipped code byte for byte. */
+#include "pgr4_stfs.h"
+
+/* XEX2 magic check on the first four bytes. */
+static bool LooksLikeXex(const std::string& path)
+{
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) {
+        return false;
+    }
+    unsigned char magic[4] = {0, 0, 0, 0};
+    const size_t n = std::fread(magic, 1, 4, f);
+    std::fclose(f);
+    return n == 4 && std::memcmp(magic, "XEX2", 4) == 0;
+}
+
+static bool CopyFileTo(const std::string& src, const std::string& dst,
+                       unsigned long long* bytes_out)
+{
+    FILE* in = std::fopen(src.c_str(), "rb");
+    if (!in) {
+        return false;
+    }
+    FILE* out = std::fopen(dst.c_str(), "wb");
+    if (!out) {
+        std::fclose(in);
+        return false;
+    }
+    char buf[256 * 1024];
+    unsigned long long total = 0;
+    size_t n;
+    bool ok = true;
+    while ((n = std::fread(buf, 1, sizeof(buf), in)) > 0) {
+        if (std::fwrite(buf, 1, n, out) != n) {
+            ok = false;
+            break;
+        }
+        total += n;
+    }
+    const bool read_err = std::ferror(in) != 0;
+    std::fclose(in);
+    if (std::fclose(out) != 0) {
+        ok = false;
+    }
+    if (!ok || read_err) {
+        ::remove(dst.c_str());
+        return false;
+    }
+    if (bytes_out) {
+        *bytes_out = total;
+    }
+    return true;
+}
+
+namespace pgr4_tu {
+
+struct UpdateCandidate {
+    std::string path; /* folder (kind 0) or file (kind 1/2) */
+    int kind;         /* 0 = TitleUpdate/default.xex folder, 1 = loose
+                         *titleupdate*.xex, 2 = TU_ XContent package */
+};
+
+/* Bounded depth-first collection, best candidates first at every level:
+ * a real TitleUpdate folder beats a loose patched XEX beats a package. */
+void CollectUpdateCandidates(const std::string& dir, int depth,
+                             std::vector<UpdateCandidate>* out)
+{
+    const std::string folder = dir + "/TitleUpdate";
+    if (IsDir(folder) && IsFile(folder + "/default.xex")) {
+        out->push_back({folder, 0});
+        return;
+    }
+    if (depth <= 0) {
+        return;
+    }
+    DIR* d = opendir(dir.c_str());
+    if (!d) {
+        return;
+    }
+    std::vector<std::string> subdirs;
+    struct dirent* entry = nullptr;
+    while ((entry = readdir(d)) != nullptr) {
+        const std::string name = entry->d_name;
+        if (name == "." || name == "..") {
+            continue;
+        }
+        const std::string child = dir + "/" + name;
+        const std::string lower = ToLowerCopy(name);
+        if (IsDir(child)) {
+            subdirs.push_back(child);
+            continue;
+        }
+        if (out->size() >= 12) {
+            continue;
+        }
+        if (lower.find("titleupdate") != std::string::npos &&
+            lower.size() > 4 && lower.compare(lower.size() - 4, 4, ".xex") == 0) {
+            out->push_back({child, 1});
+        } else if (lower.compare(0, 3, "tu_") == 0) {
+            FILE* f = std::fopen(child.c_str(), "rb");
+            unsigned char magic[4] = {0, 0, 0, 0};
+            const size_t n = f ? std::fread(magic, 1, 4, f) : 0;
+            if (f) {
+                std::fclose(f);
+            }
+            if (n == 4 && (std::memcmp(magic, "PIRS", 4) == 0 ||
+                           std::memcmp(magic, "CON ", 4) == 0 ||
+                           std::memcmp(magic, "LIVE", 4) == 0)) {
+                out->push_back({child, 2});
+            }
+        }
+    }
+    closedir(d);
+    for (const std::string& child : subdirs) {
+        CollectUpdateCandidates(child, depth - 1, out);
+        if (std::any_of(out->begin(), out->end(),
+                        [](const UpdateCandidate& c) { return c.kind == 0; })) {
+            return;
+        }
+    }
+}
+
+}  // namespace pgr4_tu
+
+/* Stages <game_data_root>/TitleUpdate/default.xex. Returns false (with the
+ * reason already in the report) when nothing usable is found — RunGateBBoot
+ * then fails the boot BEFORE the title session, so a missing update can no
+ * longer surface as the silent "exit code 1". */
+static bool EnsureTitleUpdate(const std::string& game_data_root, std::string* update_root)
+{
+    const std::string target_dir = game_data_root + "/TitleUpdate";
+    const std::string target_xex = target_dir + "/default.xex";
+    if (IsFile(target_xex)) {
+        *update_root = target_dir;
+        Verdict("PGR4SMOKE: Title Update presente en TitleUpdate/default.xex");
+        return true;
+    }
+    Verdict("PGR4SMOKE: WARN falta TitleUpdate/default.xex (LaunchTitle no arranca sin "
+            "Title Update); buscando en el árbol importado...");
+
+    std::vector<pgr4_tu::UpdateCandidate> candidates;
+    pgr4_tu::CollectUpdateCandidates(game_data_root, 3, &candidates);
+
+    for (const pgr4_tu::UpdateCandidate& cand : candidates) {
+        if (cand.kind == 0) {
+            *update_root = cand.path;
+            Verdict("PGR4SMOKE: PASS Title Update hallado en otra carpeta del árbol");
+            SDL_Log("update root moved: %s", cand.path.c_str());
+            return true;
+        }
+        if (cand.kind == 1) {
+            char line[256];
+            std::snprintf(line, sizeof(line), "PGR4SMOKE: copiando XEX con TU aplicado %.160s",
+                          cand.path.c_str());
+            Verdict(line);
+            ::mkdir(target_dir.c_str(), 0755);
+            unsigned long long bytes = 0;
+            ::remove(target_xex.c_str());
+            if (!CopyFileTo(cand.path, target_xex, &bytes)) {
+                Verdict("PGR4SMOKE: WARN la copia del XEX falló");
+                continue;
+            }
+            if (!LooksLikeXex(target_xex)) {
+                Verdict("PGR4SMOKE: WARN el archivo copiado no es XEX2");
+                ::remove(target_xex.c_str());
+                continue;
+            }
+            std::snprintf(line, sizeof(line),
+                          "PGR4SMOKE: PASS Title Update preparado (%llu bytes copiados)", bytes);
+            Verdict(line);
+            *update_root = target_dir;
+            return true;
+        }
+        if (cand.kind == 2) {
+            char line[256];
+            std::snprintf(line, sizeof(line), "PGR4SMOKE: extrayendo paquete STFS %.160s",
+                          cand.path.c_str());
+            Verdict(line);
+            pgr4_tu::StfsPackage pkg;
+            std::string error;
+            if (!pgr4_tu::OpenPackage(cand.path, &pkg, &error)) {
+                std::snprintf(line, sizeof(line), "PGR4SMOKE: WARN paquete ilegible: %.160s",
+                              error.c_str());
+                Verdict(line);
+                continue;
+            }
+            SDL_Log("stfs: title %08X, versión %s (base %s)", pkg.title_id,
+                    pgr4_tu::VersionText(pkg.version).c_str(),
+                    pgr4_tu::VersionText(pkg.base_version).c_str());
+            std::vector<pgr4_tu::StfsEntry> entries;
+            if (!pkg.WalkFileTable(&entries)) {
+                Verdict("PGR4SMOKE: WARN tabla de archivos STFS ilegible");
+                pgr4_tu::ClosePackage(&pkg);
+                continue;
+            }
+            pkg.entry_count = static_cast<unsigned>(entries.size());
+            const pgr4_tu::StfsEntry* xex = nullptr;
+            for (const pgr4_tu::StfsEntry& e : entries) {
+                if (!e.is_directory && e.length > 0 &&
+                    pgr4_tu::ToLowerCopy(e.name) == "default.xex") {
+                    xex = &e;
+                    break;
+                }
+            }
+            if (!xex) {
+                Verdict("PGR4SMOKE: WARN el paquete no lleva default.xex (TU delta-only: "
+                        "se necesita el flujo xextool del PC, docs/CODEGEN.md)");
+                pgr4_tu::ClosePackage(&pkg);
+                continue;
+            }
+            ::mkdir(target_dir.c_str(), 0755);
+            ::remove(target_xex.c_str());
+            unsigned verified = 0;
+            if (!pkg.ExtractFile(*xex, target_xex, &verified, &error)) {
+                std::snprintf(line, sizeof(line), "PGR4SMOKE: WARN extracción falló: %.160s",
+                              error.c_str());
+                Verdict(line);
+                pgr4_tu::ClosePackage(&pkg);
+                continue;
+            }
+            pgr4_tu::ClosePackage(&pkg);
+            if (!LooksLikeXex(target_xex)) {
+                Verdict("PGR4SMOKE: WARN el extraído no es XEX2");
+                ::remove(target_xex.c_str());
+                continue;
+            }
+            std::snprintf(line, sizeof(line),
+                          "PGR4SMOKE: PASS Title Update extraído y verificado (%u bloques SHA-1 ok)",
+                          verified);
+            Verdict(line);
+            *update_root = target_dir;
+            return true;
+        }
+    }
+    if (candidates.empty()) {
+        Verdict("PGR4SMOKE: FAIL Gate B sin Title Update: no hay TitleUpdate/, "
+                "ni *titleupdate*.xex, ni paquete TU_* en el árbol importado");
+    } else {
+        Verdict("PGR4SMOKE: FAIL Gate B sin Title Update utilizable — revisa las "
+                "líneas WARN y vuelve a IMPORTAR JUEGO");
+    }
+    return false;
+}
+
 /* Gate B: run the title session inside this process. The bridge's entry does
  * the full TitleApp lifecycle (Init -> LaunchTitle -> Run -> Shutdown) on
  * this thread and returns the title's exit code. */
@@ -938,6 +1226,17 @@ static int RunGateBBoot(void* game_lib, const char* pref_path)
         return 1;
     }
     SDL_Log("game data root: %s", game_data_root.c_str());
+
+    /* LaunchTitle also refuses to boot without the Title Update; with the
+     * 0.9.x shell it failed as a silent "exit code 1" (no SDK line on stderr
+     * or SDL_Log reached the report). Stage it — search, copy or on-device
+     * STFS extraction — and fail the boot HERE with a clear verdict when
+     * nothing usable is staged. */
+    std::string update_root;
+    if (!EnsureTitleUpdate(game_data_root, &update_root)) {
+        ShowToast("PGR4: falta el Title Update (LaunchTitle no arranca sin él) — abre VER LOG");
+        return 1;
+    }
 
     GameEntryFn entry = reinterpret_cast<GameEntryFn>(
         dlsym(game_lib, "pgr4_recompiled_entry"));
@@ -965,11 +1264,10 @@ static int RunGateBBoot(void* game_lib, const char* pref_path)
         arg_storage.emplace_back(std::string("--app.root=") + pref_path);
     }
     arg_storage.emplace_back(std::string("--game_data_root=") + game_data_root);
-    const std::string update_root = game_data_root + "/TitleUpdate";
-    if (IsDir(update_root)) {
-        arg_storage.emplace_back(std::string("--update_data_root=") + update_root);
-        SDL_Log("update data root: %s", update_root.c_str());
-    }
+    /* EnsureTitleUpdate staged (or found) the update tree; pass it always —
+     * LaunchTitle refuses to boot without it. */
+    arg_storage.emplace_back(std::string("--update_data_root=") + update_root);
+    SDL_Log("update data root: %s", update_root.c_str());
     std::vector<char*> argv;
     argv.reserve(arg_storage.size());
     for (std::string& arg : arg_storage) {
@@ -1220,6 +1518,9 @@ int main(int argc, char* argv[])
     }
     TrimFileIfLarge(g_stderr_log_path);
     RedirectStderrToLog();
+    g_stdout_log_path = g_report_path.substr(0, slash) + "/stdout.log";
+    TrimFileIfLarge(g_stdout_log_path);
+    RedirectStdoutToLog();
 
     Verdict("PGR4SMOKE: starting PGR4 Android shell (no game data)");
     char header[96];
