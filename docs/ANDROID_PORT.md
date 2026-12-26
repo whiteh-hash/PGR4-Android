@@ -291,3 +291,70 @@ Two hardening measures ride along (defense in depth for Gate C):
   `---- stderr del proceso (stderr.log) ----`. On Android app stderr is
   normally /dev/null, so C asserts, fortify checks and any other
   pre-abort `fprintf(stderr, ...)` were previously invisible on device.
+
+## Host allocator unification (0.9.1-gateb-alloc2)
+
+Run #16 (built with `_LIBCPP_DISABLE_EXTERN_TEMPLATE`) no longer aborts, but
+the on-device report showed hundreds of
+`host allocator check failure: ... kForeignPointer (leaking, session
+continues)` events during title boot, and the session still ended with
+`exit code 1`. The addresses (`0xb4000071...`) are bionic scudo pointers:
+memory allocated by plain malloc and freed through `DeleteBlock`.
+
+The remaining mismatch is the **non-template half of libc++**, which lives
+compiled inside `libc++_shared.so` no matter what the rexglue modules do:
+
+- `std::filesystem` — `librexfilesystem.so` imports 16 of its functions;
+  every path operation (`parent_path`, `filename`, `extension`, ...)
+  allocates its result strings inside `libc++_shared.so`;
+- `std::locale` and the iostream machinery — imported by every rex module
+  (`std::ifstream`/`stringstream` use pull a locale whose facets are
+  allocated inside `libc++_shared.so`);
+- exception types, `std::thread` internals and other compiled-in pieces.
+
+Those allocations carry no allocator header, so every one of them freed by
+a rexglue module tripped the check. The title boot is filesystem-heavy, so
+they fired by the hundreds. Two consequences:
+
+1. **The flood** buried the real failure line in VER LOG. The handler is
+   now rate-limited (first 20 events + every 100th, plus a session-end
+   summary line `N allocator check failures this session`), and VER LOG
+   shows 400 lines instead of 120.
+2. **`exit code 1`** is a genuine `TitleApp::Init`/`LaunchTitle` failure —
+   the leaks themselves are far too small to matter this early — whose SDK
+   error line was drowned by the flood. It becomes visible on the next run.
+
+### The durable fix: one allocator for the whole process
+
+Per-pointer ownership tracking (to safely forward foreign pointers to
+`free()`) would cost real memory and CPU on every allocation, and
+rebuilding `libc++_shared.so` with allocator hooks is out of scope, so the
+Android build now **unifies the process on a single allocator**:
+`apply_rexglue_android.py` rewrites `AllocBlock`/`DeleteBlock`/
+`HostSize` in `src/base/host_alloc.cpp` under `#if !REX_PLATFORM_ANDROID`
+(desktop builds keep the tagged allocator unchanged) into thin headerless
+wrappers over `BackendAlloc`/`BackendFree` — bionic malloc/scudo:
+
+- every pointer in the process — SDL3, `libc++_shared.so`, every rexglue
+  module, the game — is a plain malloc pointer, and freeing from any
+  module is correct by construction; the kForeignPointer class disappears
+  entirely;
+- scudo's own hardening (quarantine, double-free and invalid-free
+  detection with clear abort messages) replaces the magic checks, and its
+  aborts are visible through the crash handler and the stderr mirror;
+- allocation counters survive (`CountAlloc` exact; `CountFree` exact for
+  sized deletes); `HostSize` returns 0 (it has no callers in the SDK);
+- `operator new` alignment and the failure-injection guards are preserved.
+
+`_LIBCPP_DISABLE_EXTERN_TEMPLATE` stays: with one allocator it is no
+longer required for correctness, but it keeps template code local to each
+module and removes a whole class of cross-DSO template behavior.
+
+### What this changes in the debugging story
+
+- Allocator check failures from `SetBlockErrorHandler` (still installed)
+  now mean genuine header-era issues only; on Android they are not
+  expected at all.
+- Real heap corruption surfaces as scudo aborts (`SIGABRT` from libc with
+  `Abort message: ...` in the tombstone and stderr content in
+  `stderr.log`) instead of `kForeignPointer` reports.
