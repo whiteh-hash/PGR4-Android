@@ -33,7 +33,7 @@ PCGamingWiki catalogs, December 2026) — this repo fills that gap.
 |---|---|---|
 | Gate A (toolchain) | ReXGlue runtime compiles + links for arm64-v8a (API 28) | proven in CI |
 | Gate A (shell) | SDL3 boot, Vulkan Android surface, full runtime load check, game-code probe, packaged as an installable APK | this repo, CI-built |
-| Gate B (game boot) | title bridge (`pgr4_recompiled_entry`), boot path in the shell, contract-verified in CI with a stub init header; game code from your own ISO + Title Update #2 | host wiring merged — codegen pending |
+| Gate B (game boot) | title bridge (`pgr4_recompiled_entry`), boot path in the shell, contract-verified in CI with a stub init header; game code from your own ISO + Title Update #2 | host wiring merged; codegen → `libpgr4_recompiled.so` → Gate B APK automated end-to-end in the private CI pipeline |
 | Gate B (inputs) | on-device XEX2 validation (header-sized window, regression-tested) + TU STFS parsing with block SHA-1 verification and patched-XEX extraction (`tools/stfs.py`, `tools/prepare_game.py`) | this repo, CI-tested |
 | Gate C (playable) | Data pipeline on-device, touch controls, per-device fixes | roadmap |
 
@@ -42,6 +42,14 @@ and its CMake package install, compile the host shell against it, package
 `pgr4-android-gatea-apk` and verify its contents, and build the Gate B
 bridge against a synthetic init header (`game-bridge-contract`, no game
 data) to prove the title-entry contract.
+
+The Gate B game module is built in CI too — not here, but in the owner's
+PRIVATE pipeline repo (`whiteh-hash/pgr4-inbox`, `.github/workflows/codegen.yml`):
+a single `workflow_dispatch` run downloads the verified release assets
+(see `docs/TRANSFER.md`), runs `tools/prepare_game.py` + `rexglue codegen`,
+compiles `libpgr4_recompiled.so` with the NDK against this repo's exact
+runtime recipe, assembles the Gate B APK and publishes it as a private
+release. This public repo still ships zero proprietary content.
 
 ## Repo layout
 
