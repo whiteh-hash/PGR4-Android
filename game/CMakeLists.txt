@@ -100,3 +100,10 @@ add_custom_command(TARGET pgr4_recompiled POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E echo "built: $<TARGET_FILE:pgr4_recompiled>"
   VERBATIM
 )
+
+# 0.9.2-gateb-tu: the bridge mirrors TitleApp errors and every lifecycle step
+# through __android_log_print. liblog is not pulled in transitively by the
+# SDK libraries (the contract link fails with "undefined symbol:
+# __android_log_print" without this), so link it explicitly.
+find_library(PGR4_ANDROID_LOG_LIB log REQUIRED)
+target_link_libraries(pgr4_recompiled PRIVATE ${PGR4_ANDROID_LOG_LIB})
