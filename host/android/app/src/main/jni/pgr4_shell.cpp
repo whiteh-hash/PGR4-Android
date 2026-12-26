@@ -38,10 +38,13 @@
 #include <vulkan/vulkan.h>
 
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <ctime>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -399,11 +402,98 @@ static void* ProbeGameCode()
     return game;
 }
 
+/* ---- Gate C data wiring: title.game_root (CLI --game_data_root) ----
+ *
+ * The SDK refuses to boot a title without it: TitleApp::LaunchTitle fails
+ * with "--game_data_root was not provided" and TitleState::Load additionally
+ * Stats game:\default.xex against the mounted game partition. IMPORTAR JUEGO
+ * (Pgr4LauncherActivity.importTree) stages the user's game tree at
+ * <external files dir>/whiteh/pgr4-android — the app-scoped EXTERNAL dir
+ * (SDL_GetAndroidExternalStoragePath), not SDL_GetPrefPath, which resolves
+ * to the INTERNAL /data dir that --app.root uses for config/logs/user data.
+ */
+
+static bool IsFile(const std::string& path)
+{
+    struct stat st{};
+    return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static bool IsDir(const std::string& path)
+{
+    struct stat st{};
+    return ::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/* The import keeps the user's source structure, so default.xex may sit below
+ * the staged root. Bounded depth-first search for the folder that contains
+ * it; "" when nothing within `depth` holds one. */
+static std::string FindXexFolder(const std::string& root, int depth)
+{
+    if (IsFile(root + "/default.xex")) {
+        return root;
+    }
+    if (depth <= 0) {
+        return {};
+    }
+    DIR* dir = opendir(root.c_str());
+    if (!dir) {
+        return {};
+    }
+    std::vector<std::string> subdirs;
+    struct dirent* entry = nullptr;
+    while ((entry = readdir(dir)) != nullptr) {
+        const std::string name = entry->d_name;
+        if (name == "." || name == "..") {
+            continue;
+        }
+        const std::string child = root + "/" + name;
+        if (IsDir(child)) {
+            subdirs.push_back(child);
+        }
+    }
+    closedir(dir);
+    for (const std::string& child : subdirs) {
+        std::string found = FindXexFolder(child, depth - 1);
+        if (!found.empty()) {
+            return found;
+        }
+    }
+    return {};
+}
+
+static std::string ResolveGameDataRoot()
+{
+    /* Explicit override, settable from Java without rebuilding the shell. */
+    if (const char* staged = std::getenv("PGR4_GAME_DATA_ROOT"); staged && *staged) {
+        SDL_Log("game data root: PGR4_GAME_DATA_ROOT=%s", staged);
+        return staged;
+    }
+    const char* ext = SDL_GetAndroidExternalStoragePath();
+    if (!ext || !*ext) {
+        return {};
+    }
+    return FindXexFolder(std::string(ext) + "/whiteh/pgr4-android", 3);
+}
+
 /* Gate B: run the title session inside this process. The bridge's entry does
  * the full TitleApp lifecycle (Init -> LaunchTitle -> Run -> Shutdown) on
  * this thread and returns the title's exit code. */
 static int RunGateBBoot(void* game_lib, const char* pref_path)
 {
+    /* Gate C data gate: without title.game_root the SDK's LaunchTitle fails
+     * with "--game_data_root was not provided" and the session never starts
+     * (black SDL surface under the touch HUD). Fail early with a visible
+     * verdict instead of a silent boot attempt. */
+    const std::string game_data_root = ResolveGameDataRoot();
+    if (game_data_root.empty() || !IsFile(game_data_root + "/default.xex")) {
+        Verdict("PGR4SMOKE: FAIL Gate B game data missing — run IMPORTAR JUEGO "
+                "(default.xex + Title Update) and try again");
+        ShowToast("PGR4: faltan los datos del juego importado (IMPORTAR JUEGO) — Gate B cancelado");
+        return 1;
+    }
+    SDL_Log("game data root: %s", game_data_root.c_str());
+
     GameEntryFn entry = reinterpret_cast<GameEntryFn>(
         dlsym(game_lib, "pgr4_recompiled_entry"));
     if (!entry) {
@@ -418,12 +508,20 @@ static int RunGateBBoot(void* game_lib, const char* pref_path)
     /* argv the title app receives. --gpu.driver=vulkan selects the Xenos
      * Vulkan provider (the Android runtime ships no other GPU driver);
      * --app.root points the SDK's app.* path settings at the app-private
-     * data dir where the game image, title update and saves live. */
+     * data dir where config, logs and saves live; --game_data_root sets
+     * title.game_root, the game tree IMPORTAR JUEGO staged, mounted as
+     * game:/d:. */
     std::vector<std::string> arg_storage;
     arg_storage.emplace_back("pgr4_recompiled");
     arg_storage.emplace_back("--gpu.driver=vulkan");
     if (pref_path && *pref_path) {
         arg_storage.emplace_back(std::string("--app.root=") + pref_path);
+    }
+    arg_storage.emplace_back(std::string("--game_data_root=") + game_data_root);
+    const std::string update_root = game_data_root + "/TitleUpdate";
+    if (IsDir(update_root)) {
+        arg_storage.emplace_back(std::string("--update_data_root=") + update_root);
+        SDL_Log("update data root: %s", update_root.c_str());
     }
     std::vector<char*> argv;
     argv.reserve(arg_storage.size());
