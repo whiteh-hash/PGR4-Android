@@ -310,8 +310,11 @@ public final class Pgr4LauncherActivity extends Activity {
         playButton.setText(ready ? "JUGAR PGR4" : "JUGAR • REQUIERE CÓDIGO DEL JUEGO");
     }
 
-    /** Last lines of the in-app report: verdicts + mirrored SDK/SDL_Log lines.
-     *  This is how Gate B failures are diagnosed without adb. */
+    /** Last lines of the in-app report: verdicts + mirrored SDK/SDL_Log lines,
+     *  plus the tail of the process stderr mirror (stderr.log) when present.
+     *  This is how Gate B failures are diagnosed without adb: C asserts, fortify
+     *  checks and runtime fprintf(stderr, ...) failures are invisible on Android
+     *  otherwise. */
     private void showLogDialog() {
         List<String> lines = new ArrayList<>();
         File report = new File(getFilesDir(), "gate_report.txt");
@@ -322,6 +325,12 @@ public final class Pgr4LauncherActivity extends Activity {
         } catch (Exception e) {
             lines.add("(sin reporte todavía: " + e.getClass().getSimpleName() + ")");
             lines.add("Pulsa JUGAR PGR4 una vez y vuelve a VER LOG.");
+        }
+        String stderrTail = tailOf(new File(getFilesDir(), "stderr.log"), 16 * 1024);
+        if (!stderrTail.trim().isEmpty()) {
+            lines.add("");
+            lines.add("---- stderr del proceso (stderr.log) ----");
+            for (String line : stderrTail.split("\n")) lines.add(line);
         }
         final int maxLines = 120;
         int from = Math.max(0, lines.size() - maxLines);

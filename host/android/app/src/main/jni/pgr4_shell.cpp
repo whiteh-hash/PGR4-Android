@@ -63,6 +63,7 @@ static bool g_providers_listed = false;
 static bool g_surface_created = false;
 static bool g_required_runtime_loaded = false;
 static std::string g_report_path;
+static std::string g_stderr_log_path;
 static std::mutex g_report_mutex;
 
 static SDL_JoystickID g_touch_joystick_id = 0;
@@ -466,12 +467,12 @@ static void InstallCrashHandler()
 /* Long Gate C sessions mirror every SDK INFO line into the report forever;
  * cap the file so the launcher's VER LOG stays responsive: past 2 MiB only
  * the last 512 KiB survive. Runs at launch, before anything appends. */
-static void TrimReportIfLarge()
+static void TrimFileIfLarge(const std::string& path)
 {
-    if (g_report_path.empty()) {
+    if (path.empty()) {
         return;
     }
-    FILE* f = std::fopen(g_report_path.c_str(), "rb");
+    FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) {
         return;
     }
@@ -493,7 +494,7 @@ static void TrimReportIfLarge()
     int skip;
     while ((skip = std::fgetc(f)) != EOF && skip != '\n') {
     }
-    const std::string temp_path = g_report_path + ".tmp";
+    const std::string temp_path = path + ".tmp";
     FILE* out = std::fopen(temp_path.c_str(), "wb");
     if (!out) {
         std::fclose(f);
@@ -506,7 +507,83 @@ static void TrimReportIfLarge()
     }
     std::fclose(f);
     std::fclose(out);
-    std::rename(temp_path.c_str(), g_report_path.c_str());
+    std::rename(temp_path.c_str(), path.c_str());
+}
+
+static void TrimReportIfLarge()
+{
+    TrimFileIfLarge(g_report_path);
+}
+
+/* C stderr vanishes on Android (app stderr is /dev/null, and only debuggable
+ * adb sessions can read logcat's stderr copy), yet third-party and runtime C
+ * code reports real failures through it: C asserts, fortify checks and the
+ * SDK host allocator's pre-abort "host allocator: %p: ..." fprintf.
+ * Mirror it into <files>/stderr.log (unbuffered, appended) so the launcher's
+ * VER LOG shows it next to gate_report.txt. */
+static void RedirectStderrToLog()
+{
+    if (g_stderr_log_path.empty()) {
+        return;
+    }
+    if (!std::freopen(g_stderr_log_path.c_str(), "ab", stderr)) {
+        SDL_Log("stderr redirect to %s failed: %s", g_stderr_log_path.c_str(),
+                std::strerror(errno));
+        return;
+    }
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    SDL_Log("process stderr mirrored to %s", g_stderr_log_path.c_str());
+}
+
+/* ---- Host allocator error handler (0.9-gateb-alloc) ----
+ *
+ * librexbase's tagged allocator validates every block on free and, without
+ * a handler, reports to stderr and calls rex::platform::Break() + abort()
+ * (host_alloc.cpp ReportError -> SIGABRT, the Gate B crash of run #15).
+ * With a handler installed, ReportError calls the handler and RETURNS: the
+ * session survives, the unfreed block leaks, and the evidence lands in the
+ * report. The root cause of the 0.9 abort is fixed at build time
+ * (_LIBCPP_DISABLE_EXTERN_TEMPLATE, see apply_rexglue_android.py and
+ * docs/ANDROID_PORT.md), so this handler is the safety net for any other
+ * allocator check failure discovered later in Gate C. */
+typedef void (*RexBlockErrorHandlerFn)(unsigned error, const void* ptr);
+typedef RexBlockErrorHandlerFn (*RexSetBlockErrorHandlerFn)(RexBlockErrorHandlerFn);
+
+static void AllocatorErrorHandler(unsigned error, const void* ptr)
+{
+    static const char* const kText[] = {
+        "foreign pointer or double free (kForeignPointer)",
+        "freed with the other form of new/delete (kTypeMismatch)",
+        "sized delete size mismatch (kSizeMismatch)",
+    };
+    const unsigned kind = error & 0xffu;
+    const char* text = kind < 3 ? kText[kind] : "unknown block error";
+    SDL_Log("host allocator check failure: %p: %s (leaking, session continues)",
+            ptr, text);
+    char line[192];
+    std::snprintf(line, sizeof(line),
+                  "PGR4SMOKE: WARN host allocator: %p: %s (leaking, session continues)",
+                  ptr, text);
+    ReportAppend(line);
+}
+
+static void InstallAllocatorErrorHandler()
+{
+    void* rexbase = dlopen("librexbase.so", RTLD_LAZY | RTLD_NOLOAD);
+    if (!rexbase) {
+        SDL_Log("allocator error handler: librexbase.so not loaded, skipped");
+        return;
+    }
+    const auto set_handler = reinterpret_cast<RexSetBlockErrorHandlerFn>(
+        dlsym(rexbase,
+              "_ZN3rex6memory6detail20SetBlockErrorHandlerEPFvNS1_10BlockErrorEPKvE"));
+    if (!set_handler) {
+        SDL_Log("allocator error handler: SetBlockErrorHandler missing: %s", dlerror());
+        return;
+    }
+    set_handler(AllocatorErrorHandler);
+    Verdict("PGR4SMOKE: allocator error handler installed (check failures log "
+            "and leak instead of abort)");
 }
 
 /* Pgr4Activity.showResultToast(String) posts a Toast on the UI thread. A
@@ -1109,6 +1186,16 @@ int main(int argc, char* argv[])
     InstallLogMirror();
     TrimReportIfLarge();
 
+    /* Same app files dir as gate_report.txt: derive the stderr mirror and
+     * start capturing BEFORE any runtime library is loaded or the game
+     * boots, so a pre-abort fprintf is never lost. */
+    const std::size_t slash = g_report_path.rfind('/');
+    if (slash != std::string::npos) {
+        g_stderr_log_path = g_report_path.substr(0, slash) + "/stderr.log";
+    }
+    TrimFileIfLarge(g_stderr_log_path);
+    RedirectStderrToLog();
+
     Verdict("PGR4SMOKE: starting PGR4 Android shell (no game data)");
     char header[96];
     const std::time_t now = std::time(nullptr);
@@ -1139,6 +1226,11 @@ int main(int argc, char* argv[])
     /* ---- Phase 2: ReXGlue runtime ---- */
     LoadRequiredRuntime();
     LogRuntimeInventory();
+
+    /* librexbase is resident now: install the allocator error handler so an
+     * unexpected block-check failure is diagnosed in VER LOG instead of
+     * killing the session (the Gate B SIGABRT pattern). */
+    InstallAllocatorErrorHandler();
 
     /* Crash diagnostics live from here on: any fatal signal in the runtime,
      * the game module or the shell lands in gate_report.txt (VER LOG). */
