@@ -867,6 +867,39 @@ replace_once(
 }""",
 )
 
+replace_once(
+    "src/base/host_alloc.cpp",
+    """#ifdef NDEBUG
+constexpr bool kChecks = false;
+#else
+constexpr bool kChecks = true;
+#endif
+
+constexpr size_t kHeaderSize = 16;""",
+    """#if !REX_PLATFORM_ANDROID
+#ifdef NDEBUG
+constexpr bool kChecks = false;
+#else
+constexpr bool kChecks = true;
+#endif
+#endif  // !REX_PLATFORM_ANDROID
+
+constexpr size_t kHeaderSize = 16;""",
+)
+replace_once(
+    "src/base/host_alloc.cpp",
+    """constexpr u32 kLiveMagic = 0xA110C8ED;
+constexpr u32 kFreedMagic = 0xDEADF00D;
+constexpr u8 kNewFill = 0xCD;
+constexpr u8 kFreedFill = 0xDD;""",
+    """#if !REX_PLATFORM_ANDROID
+constexpr u32 kLiveMagic = 0xA110C8ED;
+constexpr u32 kFreedMagic = 0xDEADF00D;
+constexpr u8 kNewFill = 0xCD;
+constexpr u8 kFreedFill = 0xDD;
+#endif  // !REX_PLATFORM_ANDROID""",
+)
+
 # Do not ask the Android NDK for desktop Linux window and audio development packages.
 replace_once(
     "thirdparty/CMakeLists.txt",
