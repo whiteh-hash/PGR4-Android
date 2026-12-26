@@ -45,6 +45,12 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
+#include <unwind.h>
+#include <ucontext.h>
 #include <mutex>
 #include <cstdio>
 #include <cstring>
@@ -84,7 +90,11 @@ static bool InitTouchGamepad()
                        (1u << SDL_GAMEPAD_BUTTON_START) |
                        (1u << SDL_GAMEPAD_BUTTON_BACK) |
                        (1u << SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) |
-                       (1u << SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+                       (1u << SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) |
+                       (1u << SDL_GAMEPAD_BUTTON_DPAD_UP) |
+                       (1u << SDL_GAMEPAD_BUTTON_DPAD_DOWN) |
+                       (1u << SDL_GAMEPAD_BUTTON_DPAD_LEFT) |
+                       (1u << SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
     desc.name = "PGR4 Android Touch Controller";
     g_touch_joystick_id = SDL_AttachVirtualJoystick(&desc);
     if (!g_touch_joystick_id) {
@@ -130,6 +140,23 @@ extern "C" JNIEXPORT void JNICALL
 Java_dev_whiteh_pgr4_Pgr4Activity_nativeSetPause(JNIEnv*, jclass, jboolean down)
 {
     if (g_touch_joystick) SDL_SetJoystickVirtualButton(g_touch_joystick, SDL_GAMEPAD_BUTTON_START, down);
+}
+
+/* Menu navigation (Gate C): the A/B/X/Y HUD cluster presses any SDL gamepad
+ * button by its SDL_GamepadButton value, and the drag pad's vertical axis
+ * drives LEFTY for up/down selection in the front-end menus. */
+extern "C" JNIEXPORT void JNICALL
+Java_dev_whiteh_pgr4_Pgr4Activity_nativeSetSteerY(JNIEnv*, jclass, jfloat value)
+{
+    if (g_touch_joystick) SDL_SetJoystickVirtualAxis(g_touch_joystick, SDL_GAMEPAD_AXIS_LEFTY,
+        static_cast<Sint16>(SDL_clamp(value, -1.0f, 1.0f) * 32767.0f));
+}
+extern "C" JNIEXPORT void JNICALL
+Java_dev_whiteh_pgr4_Pgr4Activity_nativeSetButton(JNIEnv*, jclass, jint sdl_button, jboolean down)
+{
+    if (!g_touch_joystick) return;
+    if (sdl_button < 0 || sdl_button >= SDL_GAMEPAD_BUTTON_COUNT) return;
+    SDL_SetJoystickVirtualButton(g_touch_joystick, static_cast<int>(sdl_button), down);
 }
 
 
@@ -200,6 +227,286 @@ static void InstallLogMirror()
 {
     /* SDL3 renamed the setter (SDL_LogSetOutputFunction -> SDL_SetLogOutputFunction). */
     SDL_SetLogOutputFunction(MirroredLogOutput, nullptr);
+}
+
+/* ---- Gate B crash diagnostics (0.8-controls) ----
+ *
+ * The title session runs in this process: a fatal signal inside the
+ * recompiled game or the SDK runtime kills the process with NOTHING after
+ * "booting title (Gate B)" in the in-app report — exactly the state the
+ * on-device Gate B runs hit. The handler below records the signal, the
+ * faulting address and a small backtrace (module + offset, matched against
+ * a /proc/self/maps snapshot taken before the boot — no I/O in the handler)
+ * into gate_report.txt, so VER LOG alone answers "what crashed, where".
+ * Afterwards the default disposition is restored and the signal re-raised,
+ * so the Android tombstone/debuggerd still capture the full trace.
+ *
+ * Writes use only write(2) on a pre-opened O_APPEND descriptor; the maps
+ * lookup is a scan over an in-memory table. */
+
+struct CrashModule {
+    uintptr_t start;
+    uintptr_t end;
+    char name[112];
+};
+static CrashModule g_crash_modules[48];
+static int g_crash_module_count = 0;
+static int g_crash_fd = -1;      /* pre-opened report fd for the handler */
+static void* g_crash_altstack = nullptr;
+
+static void SnapshotModules()
+{
+    g_crash_module_count = 0;
+    FILE* f = std::fopen("/proc/self/maps", "r");
+    if (!f) {
+        return;
+    }
+    char line[512];
+    while (g_crash_module_count < 48 && std::fgets(line, sizeof(line), f)) {
+        unsigned long start = 0;
+        unsigned long end = 0;
+        char perms[8] = {0};
+        char path[256] = {0};
+        if (std::sscanf(line, "%lx-%lx %7s %*x %*s %*s %255[^\n\r]",
+                        &start, &end, perms, path) < 4) {
+            continue;
+        }
+        if (!std::strchr(perms, 'x')) {
+            continue;
+        }
+        const char* slash = std::strrchr(path, '/');
+        const char* base = slash ? slash + 1 : path;
+        if (!std::strstr(base, ".so")) {
+            continue;
+        }
+        /* Keep the table small: the modules a game crash can plausibly
+         * land in (runtime, GPU plugin, game code, host shell, libc). */
+        const bool interesting = std::strstr(base, "librex") != nullptr ||
+                                 std::strstr(base, "libpgr4") != nullptr ||
+                                 std::strstr(base, "libSDL") != nullptr ||
+                                 std::strstr(base, "libhook") != nullptr ||
+                                 std::strcmp(base, "libc.so") == 0 ||
+                                 std::strcmp(base, "libc++_shared.so") == 0 ||
+                                 std::strcmp(base, "libvulkan.so") == 0;
+        if (!interesting) {
+            continue;
+        }
+        CrashModule& m = g_crash_modules[g_crash_module_count++];
+        m.start = start;
+        m.end = end;
+        std::snprintf(m.name, sizeof(m.name), "%s", base);
+    }
+    std::fclose(f);
+    SDL_Log("crash handler: %d modules snapshotted", g_crash_module_count);
+}
+
+static const CrashModule* ModuleFor(uintptr_t addr)
+{
+    for (int i = 0; i < g_crash_module_count; ++i) {
+        if (addr >= g_crash_modules[i].start && addr < g_crash_modules[i].end) {
+            return &g_crash_modules[i];
+        }
+    }
+    return nullptr;
+}
+
+static const char* SignalName(int sig)
+{
+    switch (sig) {
+    case SIGSEGV: return "SIGSEGV";
+    case SIGBUS:  return "SIGBUS";
+    case SIGFPE:  return "SIGFPE";
+    case SIGILL:  return "SIGILL";
+    case SIGABRT: return "SIGABRT";
+    default:      return "signal";
+    }
+}
+
+struct BacktraceBuffer {
+    uintptr_t pcs[24];
+    int count;
+};
+
+static _Unwind_Reason_Code CollectFrame(struct _Unwind_Context* ctx, void* arg)
+{
+    BacktraceBuffer* buf = static_cast<BacktraceBuffer*>(arg);
+    if (buf->count >= static_cast<int>(sizeof(buf->pcs) / sizeof(buf->pcs[0]))) {
+        return _URC_END_OF_STACK;
+    }
+    const uintptr_t pc = _Unwind_GetIP(ctx);
+    if (pc != 0) {
+        buf->pcs[buf->count++] = pc;
+    }
+    return _URC_NO_REASON;
+}
+
+/* Only async-signal-safe calls below: write(2) on a pre-opened fd, strlen,
+ * snprintf into stack buffers. Anything heavier must happen before. */
+static void CrashWrite(const char* s)
+{
+    if (g_crash_fd >= 0) {
+        const ssize_t written = ::write(g_crash_fd, s, std::strlen(s));
+        (void)written;
+    }
+}
+
+static void CrashHandler(int sig, siginfo_t* info, void* uctx)
+{
+    /* uctx is consumed on aarch64 (exact faulting PC); keep the handler
+     * warning-clean on every target. */
+    (void)uctx;
+    CrashWrite("\n---- CRASH ----\n");
+    char line[192];
+    std::snprintf(line, sizeof(line), "PGR4SMOKE: CRASH signal %d (%s) si_code %d fault addr 0x%llx\n",
+                  sig, SignalName(sig), info ? info->si_code : 0,
+                  static_cast<unsigned long long>(
+                      info && info->si_addr ? reinterpret_cast<uintptr_t>(info->si_addr) : 0u));
+    CrashWrite(line);
+
+    const uintptr_t fault = info && info->si_addr
+        ? reinterpret_cast<uintptr_t>(info->si_addr) : 0u;
+    if (fault != 0) {
+        const CrashModule* m = ModuleFor(fault);
+        if (m) {
+            std::snprintf(line, sizeof(line), "crash address inside %.96s +0x%lx\n",
+                          m->name, static_cast<unsigned long>(fault - m->start));
+            CrashWrite(line);
+        }
+    }
+
+#if defined(__aarch64__)
+    /* Exact faulting PC straight from the signal context (bionic aarch64). */
+    const ucontext_t* uc = static_cast<const ucontext_t*>(uctx);
+    if (uc) {
+        const uintptr_t pc = static_cast<uintptr_t>(uc->uc_mcontext.pc);
+        const CrashModule* m = ModuleFor(pc);
+        if (m) {
+            std::snprintf(line, sizeof(line), "fault pc 0x%llx in %.96s +0x%lx\n",
+                          static_cast<unsigned long long>(pc), m->name,
+                          static_cast<unsigned long>(pc - m->start));
+        } else {
+            std::snprintf(line, sizeof(line), "fault pc 0x%llx (modulo no identificado)\n",
+                          static_cast<unsigned long long>(pc));
+        }
+        CrashWrite(line);
+    }
+#endif
+
+    BacktraceBuffer bt{};
+    _Unwind_Backtrace(CollectFrame, &bt);
+    CrashWrite("backtrace (modulo + offset):\n");
+    for (int i = 0; i < bt.count; ++i) {
+        const CrashModule* m = ModuleFor(bt.pcs[i]);
+        if (m) {
+            std::snprintf(line, sizeof(line), "  #%02d pc 0x%llx %.96s +0x%lx\n",
+                          i, static_cast<unsigned long long>(bt.pcs[i]), m->name,
+                          static_cast<unsigned long>(bt.pcs[i] - m->start));
+        } else {
+            std::snprintf(line, sizeof(line), "  #%02d pc 0x%llx <anonimo>\n",
+                          i, static_cast<unsigned long long>(bt.pcs[i]));
+        }
+        CrashWrite(line);
+    }
+    CrashWrite("---- fin CRASH (el tombstone de Android conserva el trazo completo) ----\n");
+
+    /* Chain to the default disposition: restore, unblock, re-raise so the
+     * system tombstone still happens; never return from the handler. */
+    struct sigaction sa;
+    std::memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = SIG_DFL;
+    ::sigaction(sig, &sa, nullptr);
+    sigset_t empty;
+    sigemptyset(&empty);
+    ::sigprocmask(SIG_SETMASK, &empty, nullptr);
+    ::raise(sig);
+    ::_exit(128 + sig);
+}
+
+static void InstallCrashHandler()
+{
+    if (g_report_path.empty()) {
+        SDL_Log("crash handler: report path not set, skipping");
+        return;
+    }
+    if (g_crash_fd >= 0) {
+        SnapshotModules();
+        return;
+    }
+    g_crash_fd = ::open(g_report_path.c_str(), O_WRONLY | O_APPEND | O_CREAT, 0644);
+    if (g_crash_fd < 0) {
+        SDL_Log("crash handler: cannot open report (%s)", std::strerror(errno));
+        return;
+    }
+    SnapshotModules();
+    g_crash_altstack = std::malloc(64 * 1024);
+    if (g_crash_altstack) {
+        stack_t stack_desc;
+        std::memset(&stack_desc, 0, sizeof(stack_desc));
+        stack_desc.ss_sp = g_crash_altstack;
+        stack_desc.ss_size = 64 * 1024;
+        stack_desc.ss_flags = 0;
+        if (::sigaltstack(&stack_desc, nullptr) != 0) {
+            SDL_Log("crash handler: sigaltstack failed (%s)", std::strerror(errno));
+        }
+    }
+    struct sigaction sa;
+    std::memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = CrashHandler;
+    sa.sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    const int monitored[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT };
+    for (int s : monitored) {
+        if (::sigaction(s, &sa, nullptr) != 0) {
+            SDL_Log("crash handler: sigaction(%d) failed (%s)", s, std::strerror(errno));
+        }
+    }
+    SDL_Log("crash handler installed: fatal signals land in gate_report.txt");
+}
+
+/* Long Gate C sessions mirror every SDK INFO line into the report forever;
+ * cap the file so the launcher's VER LOG stays responsive: past 2 MiB only
+ * the last 512 KiB survive. Runs at launch, before anything appends. */
+static void TrimReportIfLarge()
+{
+    if (g_report_path.empty()) {
+        return;
+    }
+    FILE* f = std::fopen(g_report_path.c_str(), "rb");
+    if (!f) {
+        return;
+    }
+    if (std::fseek(f, 0, SEEK_END) != 0) {
+        std::fclose(f);
+        return;
+    }
+    const long size = std::ftell(f);
+    constexpr long kCapBytes = 2 * 1024 * 1024;
+    constexpr long kKeepBytes = 512 * 1024;
+    if (size <= kCapBytes) {
+        std::fclose(f);
+        return;
+    }
+    if (std::fseek(f, size - kKeepBytes, SEEK_SET) != 0) {
+        std::fclose(f);
+        return;
+    }
+    int skip;
+    while ((skip = std::fgetc(f)) != EOF && skip != '\n') {
+    }
+    const std::string temp_path = g_report_path + ".tmp";
+    FILE* out = std::fopen(temp_path.c_str(), "wb");
+    if (!out) {
+        std::fclose(f);
+        return;
+    }
+    char buf[8192];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
+        std::fwrite(buf, 1, n, out);
+    }
+    std::fclose(f);
+    std::fclose(out);
+    std::rename(temp_path.c_str(), g_report_path.c_str());
 }
 
 /* Pgr4Activity.showResultToast(String) posts a Toast on the UI thread. A
@@ -800,6 +1107,7 @@ int main(int argc, char* argv[])
      * the SDK's failure lines never leave logcat and the launcher's VER LOG
      * only sees our verdicts. */
     InstallLogMirror();
+    TrimReportIfLarge();
 
     Verdict("PGR4SMOKE: starting PGR4 Android shell (no game data)");
     char header[96];
@@ -832,9 +1140,16 @@ int main(int argc, char* argv[])
     LoadRequiredRuntime();
     LogRuntimeInventory();
 
+    /* Crash diagnostics live from here on: any fatal signal in the runtime,
+     * the game module or the shell lands in gate_report.txt (VER LOG). */
+    InstallCrashHandler();
+
     /* ---- Phase 3: recompiled game code + Gate B handover ---- */
     void* game_lib = ProbeGameCode();
     if (game_lib) {
+        /* Re-snapshot so the freshly dlopened libpgr4_recompiled.so ranges
+         * are part of the crash-handler's module table. */
+        SnapshotModules();
         ShowToast("PGR4: game code present — booting title (Gate B)...");
         const int gate_b_exit = RunGateBBoot(game_lib, pref_path);
         if (pref_path) {
