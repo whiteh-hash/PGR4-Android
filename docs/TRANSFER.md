@@ -55,12 +55,25 @@ The expected upload is tens of MB, not gigabytes.
    `READY` / `PARTIAL` / `BLOCKED` in the run summary plus a
    `MANIFEST-VERIFIED.txt` artifact listing every file with size, hash,
    parsed fields and verdict.
-4. **Codegen CI (later, only after the verdict is READY and the owner
-   confirms)**: a job in this repo downloads the verified assets from the
-   private release using a fine-grained read-only PAT scoped to
-   `pgr4-inbox`, stored as the secret `INBOX_PAT`. Inputs and generated C++
-   stay out of this repository and out of the APK — the APK keeps shipping
-   zero proprietary content (same rule as Gate A).
+4. **Codegen CI (live)**: the PRIVATE repo's `.github/workflows/codegen.yml`
+   runs on `workflow_dispatch` — no PAT secret, no cross-repo trust: it
+   checks out this public repo for `tools/prepare_game.py`, downloads the
+   verified assets from the private release, re-verifies them
+   (`verify_inbox.py` gate: `RESULT: READY`), assembles the codegen input
+   tree (`assemble_inputs.py`), builds the host `rexglue` CLI (SDK v0.13.1
+   pinned, cached) and runs codegen. Proven with the real TU#2 inputs: the
+   patched XEX was produced from the `.xexp` delta inside CI
+   (`scripts/build_patched_xex.py`) and the generated C++ lands as the
+   private `codegen-output` artifact.
+5. **APK CI (`android-apk` job, same run)**: the generated tree + manifest
+   are restored into `game/generated/`, the full ReXGlue Android runtime
+   builds with this repo's exact recipe (patches + libadrenotools), then
+   `libpgr4_recompiled.so` is compiled with the NDK (real build, no stub),
+   the `pgr4_recompiled_entry` export is verified, `build_libshell.sh`
+   stages it into the host APK and `gradlew assembleDebug` packages it.
+   Result: private artifact `pgr4-gateb-apk` and an optional private
+   release `apk` for one-click install. Nothing proprietary ever enters
+   this public repo.
 
 ## Rules
 
