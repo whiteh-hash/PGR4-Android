@@ -198,7 +198,8 @@ static void MirroredLogOutput(void* /*userdata*/, int category,
 
 static void InstallLogMirror()
 {
-    SDL_LogSetOutputFunction(MirroredLogOutput, nullptr);
+    /* SDL3 renamed the setter (SDL_LogSetOutputFunction -> SDL_SetLogOutputFunction). */
+    SDL_SetLogOutputFunction(MirroredLogOutput, nullptr);
 }
 
 /* Pgr4Activity.showResultToast(String) posts a Toast on the UI thread. A
