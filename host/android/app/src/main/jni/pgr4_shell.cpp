@@ -52,6 +52,7 @@
 #include <unwind.h>
 #include <ucontext.h>
 #include <mutex>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -65,6 +66,11 @@ static bool g_required_runtime_loaded = false;
 static std::string g_report_path;
 static std::string g_stderr_log_path;
 static std::mutex g_report_mutex;
+
+/* Count of allocator check failures seen this session (rate-limited for
+ * logging: the first 20 and every 100th are recorded, the count is
+ * summarized when the title session ends). */
+static std::atomic<unsigned> g_allocator_errors{0};
 
 static SDL_JoystickID g_touch_joystick_id = 0;
 static SDL_Joystick* g_touch_joystick = nullptr;
@@ -558,12 +564,18 @@ static void AllocatorErrorHandler(unsigned error, const void* ptr)
     };
     const unsigned kind = error & 0xffu;
     const char* text = kind < 3 ? kText[kind] : "unknown block error";
-    SDL_Log("host allocator check failure: %p: %s (leaking, session continues)",
-            ptr, text);
+    /* Rate-limit: a flood here once buried the real failure line under
+     * hundreds of repeats (0.9.1). First 20 events + every 100th. */
+    const unsigned event = g_allocator_errors.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (event > 20 && event % 100 != 0) {
+        return;
+    }
+    SDL_Log("host allocator check failure #%u: %p: %s (leaking, session continues)",
+            event, ptr, text);
     char line[192];
     std::snprintf(line, sizeof(line),
-                  "PGR4SMOKE: WARN host allocator: %p: %s (leaking, session continues)",
-                  ptr, text);
+                  "PGR4SMOKE: WARN host allocator #%u: %p: %s (leaking, session continues)",
+                  event, ptr, text);
     ReportAppend(line);
 }
 
@@ -970,6 +982,19 @@ static int RunGateBBoot(void* game_lib, const char* pref_path)
 
     const int exit_code = entry(static_cast<int>(argv.size()), argv.data());
     SDL_Log("game: title session exit code: %d", exit_code);
+
+    /* Session-level allocator summary: with the rate limit the individual
+     * events no longer drown the report; the total still quantifies how
+     * often the allocator check fired. */
+    const unsigned allocator_errors = g_allocator_errors.load(std::memory_order_relaxed);
+    if (allocator_errors != 0) {
+        char line[128];
+        std::snprintf(line, sizeof(line),
+                      "PGR4SMOKE: %u allocator check failures this session "
+                      "(first 20 + every 100th logged)",
+                      allocator_errors);
+        ReportAppend(line);
+    }
 
     char line[128];
     std::snprintf(line, sizeof(line),

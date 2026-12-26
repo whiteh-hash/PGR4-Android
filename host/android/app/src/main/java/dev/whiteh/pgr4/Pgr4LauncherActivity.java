@@ -332,7 +332,7 @@ public final class Pgr4LauncherActivity extends Activity {
             lines.add("---- stderr del proceso (stderr.log) ----");
             for (String line : stderrTail.split("\n")) lines.add(line);
         }
-        final int maxLines = 120;
+        final int maxLines = 400;
         int from = Math.max(0, lines.size() - maxLines);
         StringBuilder body = new StringBuilder();
         if (from > 0) body.append("… (últimas ").append(maxLines).append(" líneas de ")
