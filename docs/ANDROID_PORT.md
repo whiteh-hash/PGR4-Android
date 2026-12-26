@@ -79,7 +79,11 @@
     SDK and verifies the entry export.
 - **Gate C** — playable. Data pipeline, touch overlay for driving, gamepad
   mapping, per-device GPU workarounds, optimized data packaging (language
-  packs trimming, repacked assets) for size.
+  packs trimming, repacked assets) for size. First Gate C iteration shipped
+  (0.8-controls): Gate B crash diagnostics (fatal signals land in the
+  in-app report with module+offset backtrace), touch HUD v2 (analog drag
+  steering with auto-center, A/B/X/Y menu cluster, HUD hide chip,
+  keep-screen-on) and a report size cap so long sessions keep VER LOG fast.
 
 ## Device requirements
 
@@ -121,10 +125,12 @@
   `res/drawable-nodpi/pgr4_cover.png` used by both the intro screen and the
   launcher header. The earlier vector placeholders (pgr4_logo.xml,
   pgr4_app_icon.xml) were removed.
-- Touch HUD (`Pgr4TouchHud`): a native overlay over the SDL session with
-  steer left/right, gas, brake, handbrake and pause zones; touches feed SDL's
-  virtual gamepad through the `nativeSetSteer/Throttle/Brake/Handbrake/Pause`
-  JNI hooks in `pgr4_shell.cpp`.
+- Touch HUD v2 (`Pgr4TouchHud`): a native overlay over the SDL session with
+  an analog drag-steering pad (auto-centering, LEFTX plus LEFTY for menu
+  navigation), an A/B/X/Y cluster (SDL gamepad buttons via `nativeSetButton`),
+  gas/brake/handbrake/pause zones and a HUD hide chip; touches feed SDL's
+  virtual gamepad through the `nativeSetSteer/SteerY/Throttle/Brake/
+  Handbrake/Pause/Button` JNI hooks in `pgr4_shell.cpp`.
 - GPU drivers: CONTROLADOR GRÁFICO imports a Turnip/AdrenoTools driver ZIP
   (validated as ARM64 ELF, size-capped, zip-slip protected) into private
   storage; the Vulkan loader is configured through AdrenoTools before SDL's
@@ -188,5 +194,36 @@ Pending limitations:
 3. The upstream manifest was generated against SDK 0.10; the keys are
    validated against the 0.13.1 schema, but the first real codegen run may
    surface renames.
-4. AdrenoTools driver selection needs an app restart; the touch HUD zones
-   are provisional until real racing feedback exists.
+4. AdrenoTools driver selection still needs an app restart. The touch HUD
+   now covers menu navigation (A/B/X/Y cluster, LEFTY drags) and analog
+   steering; the driving feel (lock range, deadzone) stays provisional
+   until real racing feedback on device.
+
+
+## Gate B crash diagnostics (0.8-controls)
+
+When the title session dies on a fatal signal (SIGSEGV / SIGBUS / SIGFPE /
+SIGILL / SIGABRT), the shell's handler appends a `---- CRASH ----` block to
+gate_report.txt and then restores the default disposition and re-raises, so
+the Android tombstone still captures the full trace:
+
+```
+---- CRASH ----
+PGR4SMOKE: CRASH signal 11 (SIGSEGV) si_code 1 fault addr 0x18
+crash address inside libpgr4_recompiled.so +0x1a3c40
+fault pc 0x7ab0123c40 in libpgr4_recompiled.so +0x1a3c40
+backtrace (modulo + offset):
+  #00 pc 0x7ab0123c40 libpgr4_recompiled.so +0x1a3c40
+  #01 pc 0x7ab0012340 librexapp.so +0x12340
+  ...
+```
+
+`VER LOG` shows the block on device; `module + offset` is symbolized on a
+PC with `llvm-symbolizer --obj=libpgr4_recompiled.so 0x...` against the
+exact .so shipped in the APK. The handler writes only through write(2) on a
+pre-opened O_APPEND descriptor and matches addresses against an in-memory
+snapshot of /proc/self/maps taken after the runtime and the game module are
+loaded — nothing heavier happens inside the handler. The launcher shows a
+visible warning when the last run ended this way (a crashed run never
+writes its `title session ended` verdict). Long sessions keep the report
+fast: past 2 MiB the file is trimmed to its last 512 KiB at launch.

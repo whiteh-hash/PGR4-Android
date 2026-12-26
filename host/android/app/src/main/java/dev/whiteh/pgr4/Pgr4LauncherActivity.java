@@ -65,6 +65,40 @@ public final class Pgr4LauncherActivity extends Activity {
         String saved = prefs.getString(KEY_GAME_TREE, null);
         if (saved != null) folderStatus.setText("Carpeta vinculada. IMPORTAR JUEGO copia los archivos al almacenamiento del motor.");
         refreshPlayState();
+        showCrashNotice();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        refreshPlayState();
+        showCrashNotice();
+    }
+
+    /** Visible warning when the LAST Gate B session died on a fatal signal:
+     * the run that ends in a crash never gets its "title session ended"
+     * verdict line, so a CRASH block after the newest launch header is the
+     * signature. VER LOG shows the module + backtrace block. */
+    private void showCrashNotice() {
+        String tail = tailOf(new File(getFilesDir(), "gate_report.txt"), 256 * 1024);
+        int last = tail.lastIndexOf("---- lanzamiento");
+        if (last < 0) return;
+        if (tail.indexOf("PGR4SMOKE: CRASH signal", last) >= 0) {
+            folderStatus.setText("La última sesión Gate B terminó en CRASH (señal fatal).\n"
+                    + "Abre VER LOG: el bloque '---- CRASH ----' trae la señal, el módulo y el backtrace.");
+        }
+    }
+
+    private static String tailOf(File file, int maxBytes) {
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file, "r")) {
+            long len = raf.length();
+            int n = (int) Math.min(maxBytes, len);
+            raf.seek(len - n);
+            byte[] buf = new byte[n];
+            raf.readFully(buf);
+            return new String(buf, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
+        }
     }
 
 
